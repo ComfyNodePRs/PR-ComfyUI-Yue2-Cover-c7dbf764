@@ -1,0 +1,30 @@
+[project]
+name = "comfyui-yue2-cover"
+description = "Voice-preserving AI song cover node for ComfyUI based on Ornn8/yue2-cover and official YuE2 nodes."
+version = "1.0.0"
+license = { text = "Apache-2.0" }
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "soundfile>=0.12.1",
+    "scipy>=1.11.0",
+    "librosa>=0.10.1",
+    "openai-whisper>=20240930",
+    "requests>=2.31.0",
+    "safetensors>=0.4.2",
+]
+
+[project.urls]
+Repository = "https://github.com/ahkimkoo/ComfyUI-Yue2-Cover"
+Documentation = "https://github.com/ahkimkoo/ComfyUI-Yue2-Cover#readme"
+"Bug Tracker" = "https://github.com/ahkimkoo/ComfyUI-Yue2-Cover/issues"
+
+[tool.comfy]
+PublisherId = "ahkimkoo"
+DisplayName = "ComfyUI-Yue2-Cover"
+Icon = ""
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "--import-mode=importlib"
