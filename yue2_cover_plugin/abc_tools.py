@@ -642,3 +642,74 @@ def silence_vocal_in_sections(text: str, empty_section_indices: set[int]) -> str
     out = "\n".join(lines) + ("\n" if text.endswith("\n") else "")
     parse_abc(out)
     return out
+
+
+def ensure_opening_chord(text: str) -> str:
+    """In chord-annotated (`full`) scores, if the opening vocal phrase has no chord symbol yet,
+    insert the current `K:` tonic chord at the start of the first bar with a vocal note.
+
+    This prevents YuE2 from drifting off-key on Line 1 right after the voice-prefix seam.
+    """
+    score = parse_abc(text)
+    vocal = score.voices["Vocal"]
+    if not vocal.notes or not vocal.chords:
+        return text
+    first_note_q = vocal.notes[0][0]
+    first_chord_q = vocal.chords[0][0]
+    if first_chord_q <= first_note_q:
+        return text
+
+    # Find which bar contains the first vocal note (or the bar right after a pickup if the pickup is near bar end)
+    lines = text.splitlines()
+    cur_key = lines[7][2:].strip()
+    cur_voice = None
+    inserted = False
+    for i in range(8, len(lines)):
+        line = lines[i]
+        if line.startswith("% "):
+            continue
+        if line.startswith("V: "):
+            cur_voice = line[3:].strip()
+            continue
+        if line.startswith("K:"):
+            if cur_voice == "Vocal":
+                cur_key = line[2:].strip()
+            continue
+        if line.startswith("M:") or cur_voice != "Vocal":
+            continue
+
+        bars = line[:-1].split("|")
+        for bi, bar in enumerate(bars):
+            stripped = bar.strip()
+            if not stripped or re.fullmatch(r"Z([0-9]+)?", stripped):
+                continue
+            # Check if this bar has any pitched vocal note
+            has_note = any(
+                m.group("note") is not None and m.group("note") != "z"
+                for m in TOKEN.finditer(bar)
+            )
+            if has_note:
+                # Insert tonic chord at the start of this bar (and if this bar is only a short pickup
+                # starting with a rest, also anchor the next bar if it has no chord!)
+                if not re.search(r'"[^"]+"', bar):
+                    bars[bi] = f'"{cur_key}"' + bar.lstrip()
+                    inserted = True
+                if bi + 1 < len(bars):
+                    nxt = bars[bi + 1]
+                    nxt_has_note = any(
+                        m.group("note") is not None and m.group("note") != "z"
+                        for m in TOKEN.finditer(nxt)
+                    )
+                    if nxt_has_note and not re.search(r'"[^"]+"', nxt):
+                        bars[bi + 1] = f'"{cur_key}"' + nxt.lstrip()
+                        inserted = True
+                break
+        if inserted:
+            lines[i] = "|".join(bars) + "|"
+            break
+
+    if not inserted:
+        return text
+    out = "\n".join(lines) + ("\n" if text.endswith("\n") else "")
+    parse_abc(out)
+    return out

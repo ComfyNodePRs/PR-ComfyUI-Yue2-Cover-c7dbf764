@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from .abc_tools import parse_abc, sanitize_target_abc, transpose_abc
+from .abc_tools import ensure_opening_chord, parse_abc, sanitize_target_abc, transpose_abc
 from .downloader import MODEL_SPECS, ensure_model, get_checkpoints_dir
 from .generator import (
     cut_prefix_and_trim_seam,
@@ -251,6 +251,11 @@ class YuE2VoiceCover:
                             ref_med,
                             tgt_med,
                         )
+
+        # 2c. Ensure opening vocal bar has a tonic chord anchor in `full` mode so Line 1 stays in key
+        if has_chords:
+            clean_target_abc = ensure_opening_chord(clean_target_abc)
+            target_score = parse_abc(clean_target_abc)
 
         # 3. Unify tempo, compose [reference_bars][target_bars] ABC aligned to 25 Hz codec frame, and stretch/align audio
         comp_plan = build_reference_composite_plan(
