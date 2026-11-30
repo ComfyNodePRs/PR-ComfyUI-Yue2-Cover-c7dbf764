@@ -22,6 +22,7 @@ from .generator import (
     load_yue2_bundle,
     synthesize_audio_from_conditioning,
 )
+from .lyrics_lookup import upgrade_target_lyrics_to_lrc
 from .lyrics_planner import build_composite_lyrics_and_ties, detect_language, format_style
 from .realaudio_encoder import encode_audio_to_semantic_tokens, validate_codes
 from .reference_prep import analyze_timbre_reference, build_reference_composite_plan
@@ -151,6 +152,13 @@ class YuE2VoiceCover:
                         "tooltip": "Automatically transpose target score key when singer timbre vocal range differs by >=5 semitones (e.g. female covering male song), preventing male/female voice flipping.",
                     },
                 ),
+                "lyrics_lookup": (
+                    "BOOLEAN",
+                    {
+                        "default": True,
+                        "tooltip": "Online lyrics lookup (NetEase Cloud Music LRC): automatically corrects Whisper reference typos and upgrades untimed target lyrics to timestamped LRC for exact section alignment (silently falls back if offline or for original/custom lyrics).",
+                    },
+                ),
                 "model": (
                     "MODEL",
                     {
@@ -201,6 +209,7 @@ class YuE2VoiceCover:
         timbre_lyrics: str = "",
         trim_seam: bool = True,
         auto_key_match: bool = True,
+        lyrics_lookup: bool = True,
         model=None,
         clip=None,
         vae=None,
@@ -224,6 +233,7 @@ class YuE2VoiceCover:
             audio_encoder=audio_encoder,
             checkpoints_dir=checkpoints_dir,
             language_hint=lang_hint if lang_hint != "other" else "",
+            lyrics_lookup=lyrics_lookup,
         )
 
         # 2b. Optional automatic vocal-range key matching (prevents male/female voice flipping on cross-gender covers)
@@ -264,13 +274,18 @@ class YuE2VoiceCover:
             melody_only=(not has_chords),
         )
 
-        # 4. Build section-aligned composite lyrics + Chinese held-note ties
+        # 4. Optional online published LRC lookup + section-aligned composite lyrics & Chinese held-note ties
+        effective_lyrics = (
+            upgrade_target_lyrics_to_lrc(lyrics, comp_plan["target_seconds"])
+            if lyrics_lookup
+            else lyrics
+        )
         final_composite_abc, composite_lyrics, detected_lang = build_composite_lyrics_and_ties(
             composite_abc=comp_plan["composite_abc"],
             target_abc=clean_target_abc,
             boundary_quarters=comp_plan["boundary_quarters"],
             ref_lyrics=ref_info["lyrics"],
-            user_lyrics=lyrics,
+            user_lyrics=effective_lyrics,
         )
         final_style = format_style(style, detected_lang, bpm=target_score.bpm)
 

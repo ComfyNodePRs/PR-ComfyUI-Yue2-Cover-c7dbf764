@@ -256,3 +256,24 @@ Z4|
     assert sc.voices["Vocal"].chords[0] == (Fraction(0, 1), "Bb")
     assert sc.voices["Vocal"].chords[1] == (Fraction(4, 1), "Bb")
     assert sc.voices["Vocal"].chords[2] == (Fraction(8, 1), "Eb")
+
+
+def test_lyrics_lookup_schema_and_offline_helpers():
+    from yue2_cover_plugin.lyrics_lookup import (
+        extract_query_lines,
+        line_overlap,
+        parse_netease_lrc,
+    )
+
+    spec = YuE2VoiceCover.INPUT_TYPES()
+    assert "lyrics_lookup" in spec["optional"]
+    assert spec["optional"]["lyrics_lookup"][0] == "BOOLEAN"
+    assert spec["optional"]["lyrics_lookup"][1]["default"] is True
+
+    sample_lrc = "[00:00.40]作词：许巍\n[00:05.71]没有什么能够阻挡\n[00:11.13]你对自由的向往\n[00:16.69]天马行空的生涯\n"
+    parsed = parse_netease_lrc(sample_lrc)
+    assert len(parsed) == 3
+    assert parsed[0] == (5.71, "没有什么能够阻挡")
+
+    q = extract_query_lines(["没有什么能够阻挡", "你对自由的向往", "天马星空的生涯"])
+    assert line_overlap(q, [t for _, t in parsed]) == 1.0

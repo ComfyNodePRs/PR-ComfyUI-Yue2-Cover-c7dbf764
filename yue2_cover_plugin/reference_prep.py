@@ -31,7 +31,7 @@ from .lyrics_planner import HAN, UNIT
 logger = logging.getLogger("ComfyUI-Yue2-Cover")
 
 MAX_STRETCH = 1.18
-PREP_VERSION = 3
+PREP_VERSION = 4
 READINGS = (("half-time", 2), ("double-time", 0.5))
 NOISE_WORDS = (
     "作词", "作曲", "编曲", "混音", "母带", "字幕", "独播", "剧场",
@@ -259,6 +259,7 @@ def analyze_timbre_reference(
     checkpoints_dir: str | Path | None = None,
     max_prompt_seconds: float = 30.0,
     language_hint: str = "",
+    lyrics_lookup: bool = True,
 ) -> dict:
     """Analyze singer `timbre` AUDIO into `{wav_48k, score_abc, true_bpm, first_note_seconds, first_note_quarter, seconds, lyrics}`."""
     import comfy.audio
@@ -296,7 +297,9 @@ def analyze_timbre_reference(
 
     if meta_file.exists() and score_file.exists() and wav_file.exists():
         meta = json.loads(meta_file.read_text(encoding="utf-8"))
-        if meta.get("prep_version") == PREP_VERSION:
+        if meta.get("prep_version") == PREP_VERSION and (
+            user_ref_lines or meta.get("lyrics_lookup") == bool(lyrics_lookup)
+        ):
             score_text = score_file.read_text(encoding="utf-8")
             lyrics = user_ref_lines if user_ref_lines else meta.get("lyrics") or ["la la la"]
             return {
@@ -340,6 +343,9 @@ def analyze_timbre_reference(
                         "Snapped truncated timbre clip to clean phrase boundary %.2fs (dropped cut-off tail).",
                         duration_sec,
                     )
+        if lyrics_lookup and auto_lyrics:
+            from .lyrics_lookup import correct_ref_lyrics_with_lookup
+            auto_lyrics = correct_ref_lyrics_with_lookup(auto_lyrics)
 
     # 2. Transcribe final clean reference audio with ComfyUI's native SheetSage2
     sheetsage = _get_sheetsage_encoder(audio_encoder=audio_encoder, checkpoints_dir=checkpoints_dir)
@@ -378,6 +384,7 @@ def analyze_timbre_reference(
 
     meta = {
         "prep_version": PREP_VERSION,
+        "lyrics_lookup": bool(lyrics_lookup),
         "score_bpm": parsed.bpm,
         "true_bpm": true_bpm,
         "first_note_seconds": round(first_note_sec, 4),
