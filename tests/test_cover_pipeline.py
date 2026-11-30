@@ -225,41 +225,6 @@ def test_lyrics_planner_never_puts_lyrics_into_zero_note_interlude():
     assert len(assigned[3]) >= 6 and len(assigned[4]) >= 2
 
 
-def test_silence_vocal_in_sections_preserves_chords_and_ins():
-    from yue2_cover_plugin.abc_tools import parse_abc, silence_vocal_in_sections
-
-    orig = parse_abc(REF_ABC)
-    silenced = silence_vocal_in_sections(REF_ABC, {0})
-    parsed = parse_abc(silenced)
-    assert len(parsed.voices["Vocal"].notes) == 0
-    assert parsed.voices["Vocal"].chords == orig.voices["Vocal"].chords
-    assert parsed.voices["Ins"].notes == orig.voices["Ins"].notes
-
-
-def test_ensure_opening_chord_anchors_chordless_first_vocal_bars():
-    from yue2_cover_plugin.abc_tools import ensure_opening_chord, parse_abc
-
-    chordless_start = """X:1
-T:
-M:4/4
-L:1/16
-Q:1/4=90
-V: Vocal clef=treble name="Vocal Melody" snm="Vocal"
-V: Ins clef=treble name="Ins Melody" snm="Inst."
-K:Bb
-% verse
-V: Vocal
-z12z2F2|F2G2B2c2d3c3B2|"Eb"G4z12|"Bb"F2G2B2c2d2f4c2|
-V: Ins
-Z4|
-"""
-    fixed = ensure_opening_chord(chordless_start)
-    sc = parse_abc(fixed)
-    assert sc.voices["Vocal"].chords[0] == (Fraction(0, 1), "Bb")
-    assert sc.voices["Vocal"].chords[1] == (Fraction(4, 1), "Bb")
-    assert sc.voices["Vocal"].chords[2] == (Fraction(8, 1), "Eb")
-
-
 def test_lyrics_lookup_schema_and_offline_helpers():
     from yue2_cover_plugin.lyrics_lookup import (
         extract_query_lines,

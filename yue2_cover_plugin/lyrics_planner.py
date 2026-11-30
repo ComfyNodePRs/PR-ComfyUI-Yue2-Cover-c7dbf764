@@ -14,7 +14,7 @@ from fractions import Fraction
 import math
 import re
 
-from .abc_tools import TOKEN, meter_value, parse_abc, silence_vocal_in_sections
+from .abc_tools import TOKEN, meter_value, parse_abc
 
 HAN = re.compile(r"[\u4e00-\u9fff]")
 UNIT = re.compile(
@@ -603,21 +603,8 @@ def build_composite_lyrics_and_ties(
 
     composite_blocks: list[list[str]] = [[] for _ in all_labels]
     composite_blocks[0] = [ln.strip() for ln in ref_lyrics if ln.strip()]
-    last_nonempty_target = max((idx for idx, blk in enumerate(target_blocks) if blk), default=-1)
-    empty_vocal_sections: set[int] = set()
     for idx, blk in enumerate(target_blocks):
         composite_blocks[ref_section_count + idx] = list(blk)
-        # ONLY silence trailing post-song sections (e.g. guitar solo/outro mis-transcribed onto V: Vocal).
-        # NEVER silence `% intro` or earlier sections, which often hold pickup notes (anacrusis) for Line 1!
-        if not blk and idx > last_nonempty_target and (
-            sec_list[idx]["note_count"] > 0
-            or sec_list[idx]["label"].lower() not in INSTRUMENTAL_LABELS
-        ):
-            empty_vocal_sections.add(ref_section_count + idx)
-
-    if empty_vocal_sections:
-        final_abc = silence_vocal_in_sections(final_abc, empty_vocal_sections)
-        all_labels = [ln[2:].strip() for ln in final_abc.splitlines() if ln.startswith("% ")]
 
     formatted_lyrics = (
         "\n\n".join(
@@ -698,17 +685,6 @@ def build_target_only_lyrics_and_ties(
             ties = held_tails(syn_lines, syn_units, syn_times, syn_rel, timeline)
 
     final_abc = tie_notes(target_abc, ties) if ties else target_abc
-    last_nonempty_target = max((idx for idx, blk in enumerate(target_blocks) if blk), default=-1)
-    empty_sections = {
-        idx
-        for idx, blk in enumerate(target_blocks)
-        if not blk
-        and idx > last_nonempty_target
-        and (sec_list[idx]["note_count"] > 0 or sec_list[idx]["label"].lower() not in INSTRUMENTAL_LABELS)
-    }
-    if empty_sections:
-        final_abc = silence_vocal_in_sections(final_abc, empty_sections)
-
     all_labels = [ln[2:].strip() for ln in final_abc.splitlines() if ln.startswith("% ")]
     formatted_lyrics = (
         "\n\n".join(
