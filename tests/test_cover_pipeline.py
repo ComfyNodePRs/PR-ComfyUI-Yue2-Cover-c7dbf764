@@ -318,3 +318,28 @@ Z2|
     )
     assert "g2fe|" in final_abc, "Intro pickup notes (anacrusis) for Line 1 must NEVER be silenced!"
     assert "[Intro]" in formatted and "[Verse]\n后来我总算学会了如何去爱" in formatted
+
+
+def test_hf_whisper_dir_discovery_priority(tmp_path):
+    from yue2_cover_plugin.whisper_backend import resolve_hf_whisper_dir
+
+    ckpt_dir = tmp_path / "models" / "checkpoints"
+    ckpt_dir.mkdir(parents=True)
+    whisper_dir = tmp_path / "models" / "whisper"
+    # Place two different versions under ComfyUI/models/whisper/
+    for name in ("whisper-base", "whisper-large-v3"):
+        d = whisper_dir / name
+        d.mkdir(parents=True)
+        (d / "config.json").write_text("{}", encoding="utf-8")
+        (d / "model.safetensors").write_bytes(b"0")
+
+    chosen = resolve_hf_whisper_dir(checkpoints_dir=ckpt_dir, auto_download=False)
+    assert chosen.name == "whisper-large-v3"
+
+    # Preferred whisper-large-v3-turbo takes top priority when present
+    turbo = whisper_dir / "whisper-large-v3-turbo"
+    turbo.mkdir(parents=True)
+    (turbo / "config.json").write_text("{}", encoding="utf-8")
+    (turbo / "model.safetensors").write_bytes(b"0")
+    chosen2 = resolve_hf_whisper_dir(checkpoints_dir=ckpt_dir, auto_download=False)
+    assert chosen2.name == "whisper-large-v3-turbo"

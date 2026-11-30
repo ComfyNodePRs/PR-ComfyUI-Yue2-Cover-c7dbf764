@@ -19,9 +19,9 @@ import numpy as np
 import soundfile as sf
 import torch
 
-from .downloader import get_whisper_cache_dir
 from .lyrics_lookup import NOISE_WORDS, _fmt_stamp, upgrade_target_lyrics_to_lrc
 from .lyrics_planner import HAN, UNIT, TargetScoreTimeline
+from .whisper_backend import ZH_PROMPT, load_audio_16k_mono, transcribe_audio_hf
 
 logger = logging.getLogger("ComfyUI-Yue2-Cover")
 
@@ -130,10 +130,7 @@ def transcribe_source_audio_to_lrc(
     checkpoints_dir: str | Path | None = None,
     lyrics_lookup: bool = True,
 ) -> str:
-    """Transcribe `source_audio` with Whisper + unheard-span refill, optionally upgrading via NetEase LRC."""
-    import whisper
-    import comfy.model_management
-
+    """Transcribe `source_audio` with HuggingFace Whisper (`ComfyUI/models/whisper/`) + unheard-span refill."""
     timeline = TargetScoreTimeline(target_abc)
     notes = [
         (timeline.seconds(n[0]), timeline.seconds(n[0] + n[2]))
@@ -150,68 +147,42 @@ def transcribe_source_audio_to_lrc(
     wav = waveform[0] if waveform.ndim == 3 else waveform
     wav_np = np.ascontiguousarray(wav.detach().float().cpu().numpy().T, dtype=np.float32)
 
-    dev = comfy.model_management.get_torch_device()
-    is_cuda = dev.type == "cuda"
-    whisper_env = Path(get_whisper_cache_dir(checkpoints_dir))
-    if is_cuda:
-        comfy.model_management.unload_all_models()
-        comfy.model_management.soft_empty_cache()
-        free_gib = torch.cuda.mem_get_info(dev)[0] / (1024 ** 3)
-        model_name = "turbo" if (free_gib >= 4.0 or (whisper_env / "large-v3-turbo.pt").exists()) else "base"
-    else:
-        model_name = "base"
+    starts = [a for a, _ in notes]
+    detect_begin = max(starts, key=lambda s: sum(1 for a in starts if s <= a < s + 30.0)) if starts else 0.0
 
     with tempfile.TemporaryDirectory(prefix="yue2_src_asr_") as tmp:
         wav_path = Path(tmp) / "source.flac"
         sf.write(str(wav_path), wav_np, sr, format="FLAC")
 
-        logger.info("Transcribing source_audio lyrics with Whisper (%s on %s) ...", model_name, dev)
-        w_model = whisper.load_model(model_name, device=str(dev), download_root=str(whisper_env))
-        try:
-            audio_16k = whisper.load_audio(str(wav_path))
-            starts = [a for a, _ in notes]
-            begin = max(starts, key=lambda s: sum(1 for a in starts if s <= a < s + 30.0)) if starts else 0.0
-            clip = whisper.pad_or_trim(audio_16k[int(begin * 16000) : int((begin + 30.0) * 16000)])
-            _, probs = w_model.detect_language(whisper.log_mel_spectrogram(clip, w_model.dims.n_mels).to(w_model.device))
-            language = max(probs, key=probs.get)
+        lang, raw_segs = transcribe_audio_hf(
+            wav_path=wav_path,
+            language_hint="",
+            checkpoints_dir=checkpoints_dir,
+            word_timestamps=True,
+            detect_window_start=detect_begin,
+        )
+        prompt = ZH_PROMPT if lang == "zh" else ""
+        segments = _segments_of({"segments": raw_segs}, prompt)
 
-            prompt = "以下是一首中文歌曲的歌词。" if language == "zh" else None
-            options = dict(
-                word_timestamps=True,
-                condition_on_previous_text=False,
-                temperature=0,
-                language=language,
-                initial_prompt=prompt,
-                carry_initial_prompt=False,
-                fp16=is_cuda,
-                verbose=None,
-            )
-            res = w_model.transcribe(str(wav_path), **options)
-            segments = _segments_of(res, prompt or "")
-
-            # Refill any unheard vocal stretches from the ABC score
-            if notes:
-                length = len(audio_16k) / 16000.0 - 0.05
-                spans = clamp_spans(unheard_spans(segments, notes), length)
-                if spans:
-                    logger.info("Refilling %d unheard vocal spans in source_audio ASR ...", len(spans))
-                    again_res = w_model.transcribe(
-                        str(wav_path),
-                        clip_timestamps=[t for sp in spans for t in sp],
-                        **options,
-                    )
-                    segments = merge_heard(segments, _segments_of(again_res, prompt or ""), spans)
-        finally:
-            del w_model
-            if is_cuda:
-                torch.cuda.empty_cache()
+        if notes:
+            length = len(load_audio_16k_mono(wav_path)) / 16000.0 - 0.05
+            spans = clamp_spans(unheard_spans(segments, notes), length)
+            if spans:
+                logger.info("Refilling %d unheard vocal spans in source_audio ASR ...", len(spans))
+                _, again_raw = transcribe_audio_hf(
+                    wav_path=wav_path,
+                    language_hint=lang,
+                    checkpoints_dir=checkpoints_dir,
+                    word_timestamps=True,
+                    clip_spans=spans,
+                )
+                segments = merge_heard(segments, _segments_of({"segments": again_raw}, prompt), spans)
 
     heard_lrc = _segments_to_lrc(segments)
     if not heard_lrc.strip():
         return ""
 
     if lyrics_lookup:
-        # Strip stamps so upgrade_target_lyrics_to_lrc can look up published LRC on NetEase
         plain_heard = "\n".join(re.sub(r"^\[\d+:\d+(?:\.\d+)?\]", "", ln) for ln in heard_lrc.splitlines())
         upgraded = upgrade_target_lyrics_to_lrc(plain_heard, target_seconds=target_seconds)
         if upgraded != plain_heard:

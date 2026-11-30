@@ -171,62 +171,27 @@ def _transcribe_ref_lyrics_whisper(
     checkpoints_dir: str | Path | None = None,
     language_hint: str = "",
 ) -> tuple[list[str], list[tuple[float, float, list[str]]]]:
-    """Auto-transcribe the reference clip's sung words using openai-whisper cached in checkpoints.
+    """Auto-transcribe the reference clip's sung words using HuggingFace Whisper in `ComfyUI/models/whisper/`.
 
     Returns `(flat_lines, timed_segments)` where each segment is `(start, end, lines)`.
     """
+    from .whisper_backend import ZH_PROMPT, transcribe_audio_hf
+
     try:
-        import whisper
-    except ImportError:
-        logger.warning("openai-whisper not installed; using placeholder reference lyric line.")
+        lang, raw_segments = transcribe_audio_hf(
+            wav_path=wav_path,
+            language_hint=language_hint,
+            checkpoints_dir=checkpoints_dir,
+            word_timestamps=False,
+        )
+    except Exception as exc:
+        logger.warning("HuggingFace Whisper transcription failed (%s); falling back to placeholder.", exc)
         return ["la la la"], []
 
-    import comfy.model_management
-    dev = comfy.model_management.get_torch_device()
-    is_cuda = dev.type == "cuda"
-    if is_cuda:
-        comfy.model_management.unload_all_models()
-        comfy.model_management.soft_empty_cache()
-        free_gib = torch.cuda.mem_get_info(dev)[0] / (1024 ** 3)
-        whisper_env = Path(get_whisper_cache_dir(checkpoints_dir))
-        # large-v3-turbo uses ~2.5 GiB VRAM in FP16 and produces vastly better Chinese ref lyrics than `base`
-        model_name = "turbo" if (free_gib >= 4.0 or (whisper_env / "large-v3-turbo.pt").exists()) else "base"
-    else:
-        whisper_env = Path(get_whisper_cache_dir(checkpoints_dir))
-        model_name = "base"
-    device = str(dev)
-    model_override = __import__("os").environ.get("YUE2_COVER_WHISPER", "").strip()
-    if model_override:
-        model_name = model_override
-
-    logger.info("Transcribing timbre reference lyrics with Whisper (%s on %s) ...", model_name, device)
-    w_model = whisper.load_model(model_name, device=device, download_root=str(whisper_env))
-    try:
-        audio_16k = whisper.load_audio(str(wav_path))
-        lang = language_hint if language_hint in ("zh", "en", "ja", "ko") else None
-        if lang is None:
-            mel = whisper.log_mel_spectrogram(whisper.pad_or_trim(audio_16k), w_model.dims.n_mels).to(w_model.device)
-            _, probs = w_model.detect_language(mel)
-            lang = max(probs, key=probs.get)
-        prompt = "以下是一首中文歌曲的歌词。" if lang == "zh" else None
-        res = w_model.transcribe(
-            str(wav_path),
-            condition_on_previous_text=False,
-            temperature=0,
-            language=lang,
-            initial_prompt=prompt,
-            carry_initial_prompt=False,
-            fp16=is_cuda,
-            verbose=None,
-        )
-    finally:
-        del w_model
-        if is_cuda:
-            torch.cuda.empty_cache()
-
+    prompt = ZH_PROMPT if lang == "zh" else None
     timed_segments: list[tuple[float, float, list[str]]] = []
     lines: list[str] = []
-    for seg in res.get("segments", []):
+    for seg in raw_segments:
         txt = seg.get("text", "").strip()
         if not txt or any(nw in txt for nw in NOISE_WORDS):
             continue

@@ -100,7 +100,7 @@ pip install -r ComfyUI-Yue2-Cover/requirements.txt
 | **`mert_v2_fullsong.safetensors`** | `2.53 GB` | `checkpoints/yue2_cover/mert_v2_fullsong.safetensors` | **MERT-v2-FullSong 音乐声学表征骨干**：提取参考歌手音频的第 20 层（L20）25 Hz 深度声学特征，用于捕捉歌手音色、共振峰、咬字与唱腔。 |
 | **`tokenizer_head_joint_v9.safetensors`** | `171 MB` | `checkpoints/yue2_cover/tokenizer_head_joint_v9.safetensors` | **Joint-v9 真实音频语义编码头**：将 MERT-v2 L20 特征映射为 YuE2 原生 32,768 词表语义 Token，作为强制历史前缀（Forced Prefix）注入 AR 模型。 |
 | **`nar_lora_joint_v9_comfyui.safetensors`** | `108 MB` | `checkpoints/yue2_cover/nar_lora_joint_v9_comfyui.safetensors` | **Joint-v9 配套 NAR 解码器 LoRA（ComfyUI 原生格式）**：与 `tokenizer_head_joint_v9` 成对训练，大幅提升真实歌手音色在流匹配 NAR 声学解码阶段的保真度与清晰度。 |
-| **`large-v3-turbo.pt`**（GPU 默认，CPU 回退 `base.pt`） | `1.52 GB` | `checkpoints/yue2_cover/large-v3-turbo.pt` | **OpenAI Whisper 语音识别模型**：当 `timbre_lyrics` 留空时，自动识别参考歌手片段里唱的歌词并定位完整乐句结尾，确保参考前缀歌词与音频严格对齐（结果会持久缓存，同一歌手仅识别一次）。 |
+| **`whisper-large-v3-turbo/`**（标准 HuggingFace Safetensors 目录） | `1.62 GB` | `whisper/whisper-large-v3-turbo/` | **Whisper 语音识别模型（HuggingFace `transformers` 标准格式，与 ComfyUI 其他 Whisper 节点完全共用）**：用于自动识别参考歌手 `timbre` 歌词、定位完整乐句结尾，以及 `source_audio` 免填歌词自动听歌识词。若 `models/whisper/` 下已有其他版本目录（如 `whisper-large-v3`、`whisper-medium`），会自动按优先级复用，无需重复下载。 |
 
 ### 4.2 目录结构
 
@@ -114,8 +114,9 @@ pip install -r ComfyUI-Yue2-Cover/requirements.txt
     │       ├── mert_v2_fullsong.safetensors             # [2.53 GB] MERT-v2-FullSong
     │       ├── tokenizer_head_joint_v9.safetensors      # [171 MB]  Joint-v9 语义编码头
     │       ├── nar_lora_joint_v9_comfyui.safetensors    # [108 MB]  Joint-v9 NAR LoRA
-    │       ├── large-v3-turbo.pt                        # [1.52 GB] Whisper 参考音频识别模型
     │       └── 📂 cache/                                # 歌手参考音频扒谱、歌词与语义前缀持久化缓存
+    ├── 📂 whisper/
+    │   └── 📂 whisper-large-v3-turbo/                   # [1.62 GB] 标准 HF Whisper 目录（与其他 ComfyUI 节点共享）
     └── 📂 audio_encoders/
         └── sheetsage2_bf16.safetensors                  # 软链接指向 checkpoints/sheetsage2_bf16.safetensors
 ```
@@ -156,9 +157,11 @@ curl -L -C - -o "$COVER_DIR/tokenizer_head_joint_v9.safetensors" \
 curl -L -C - -o "$COVER_DIR/nar_lora_joint_v9_comfyui.safetensors" \
   "https://huggingface.co/Mothersuperior/yue2-mothersuperior-realaudio-tokenizer-v4/resolve/e2e63d859f3af879baf1b4d4e9f22d1eeda6fde5/nar_lora_joint_v9_comfyui.safetensors"
 
-# 6. Whisper large-v3-turbo 参考歌词自动识别模型 (1.52 GB)
-curl -L -C - -o "$COVER_DIR/large-v3-turbo.pt" \
-  "https://openaipublic.azureedge.net/main/whisper/models/aff26ae408abcba5fbf8813c21e62b0941638c5f6eebfb145be0c9839262a19a/large-v3-turbo.pt"
+# 6. Whisper large-v3-turbo 标准 HuggingFace 目录 (1.62 GB，存放于 ComfyUI/models/whisper/ 与其他节点共享)
+mkdir -p "$COMFY_DIR/models/whisper/whisper-large-v3-turbo"
+huggingface-cli download openai/whisper-large-v3-turbo \
+  --local-dir "$COMFY_DIR/models/whisper/whisper-large-v3-turbo" \
+  --include "*.json" "*.txt" "*.safetensors"
 ```
 
 > **提示**：如果你此前已按 ComfyUI 官方教程将 `sheetsage2_bf16.safetensors` 放在 `models/audio_encoders/` 下，插件也会自动识别并直接复用，不会重复下载。
