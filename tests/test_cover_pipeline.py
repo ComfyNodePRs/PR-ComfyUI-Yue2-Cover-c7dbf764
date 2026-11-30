@@ -324,3 +324,32 @@ def test_zero_timbre_pure_style_lyrics_planner():
     assert "[Verse]" in formatted
     assert "分手应该体面" in formatted
     assert parse_abc(final_abc).bpm == 80
+
+
+def test_intro_pickup_notes_are_never_silenced():
+    from yue2_cover_plugin.lyrics_planner import build_target_only_lyrics_and_ties
+
+    houlai_like = """X:1
+T:
+M:4/4
+L:1/16
+Q:1/4=75
+V: Vocal clef=treble name="Vocal Melody" snm="Vocal"
+V: Ins clef=treble name="Ins Melody" snm="Inst."
+K:Eb
+% intro
+V: Vocal
+z4"Ab"z4"Bb"z4g2fe|
+V: Ins
+z6ggf4z4|
+% verse
+V: Vocal
+"Eb"e4z2e2e2f2g2a2|"Gm"g6a2f2ef3dd|
+V: Ins
+Z2|
+"""
+    final_abc, formatted, _ = build_target_only_lyrics_and_ties(
+        houlai_like, "[Verse]\n后来我总算学会了如何去爱\n"
+    )
+    assert "g2fe|" in final_abc, "Intro pickup notes (anacrusis) for Line 1 must NEVER be silenced!"
+    assert "[Intro]" in formatted and "[Verse]\n后来我总算学会了如何去爱" in formatted
