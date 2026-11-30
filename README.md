@@ -167,37 +167,50 @@ curl -L -C - -o "$COVER_DIR/large-v3-turbo.pt" \
 
 ## 5. 节点参数全解：`YuE2 Voice Cover (保持音色翻唱)`
 
-### 必选输入（Required）
+### 5.1 三种音色工作模式（根据 `timbre` 接入数量自动切换）
 
-| 参数名 | 类型 | 默认值 | 详细说明 |
+| 接入的 `timbre*` 数量 | 自动触发的模式 | 行为说明 |
+| :---: | :--- | :--- |
+| **0 段**（全部不连线） | **纯 `style` 自由唱腔模式** | 不使用参考人声克隆、不挂载 v9 NAR LoRA；完全根据 `abc` 乐谱、`lyrics` 歌词与 `style` 风格描述直接生成完整歌曲。 |
+| **1 段**（仅连 `timbre`） | **单参考音色翻唱模式** | 提取该音频的 MERT-v2 L20 + Joint-v9 语义前缀，零样本保持该歌手音色完成翻唱。 |
+| **2–4 段**（连 `timbre` + `timbre_2..4`） | **多片段智能择优翻唱模式** | 自动分析每段参考音频的真实 BPM 与 HPSS 鼓点占比（`drums`），结合目标歌曲 BPM（及可选 `source_audio` 的鼓点密度）智能挑出拉伸最小、伴奏密度最贴合的一段作为参考前缀（移植自 `Ornn8/yue2-cover/features.py`）。 |
+
+### 5.2 必选输入（Required）
+
+| 参数名 | 类型 | 默认值 | 取值说明与作用 |
 | :--- | :--- | :--- | :--- |
-| **`abc`** | `STRING` | `""` | **目标歌曲的 ABC 乐谱**。直接连接官方 `SheetSage2 Audio to ABC`（翻唱原曲）或 `YuE2 Generate ABC`（AI 原创曲）的输出端口，也可手动粘贴/编辑双声部或单声部 ABC 谱面。 |
-| **`style`** | `STRING` | 流行抒情英文标签 | **目标编曲与曲风描述**（控制本次合成的伴奏乐器、曲风、情绪、语种标签等，建议使用英文逗号分隔标签）。 |
-| **`lyrics`** | `STRING` | `""` | **最终要唱出来的目标歌曲歌词**。支持 `[Verse]`/`[Chorus]` 分段标签、LRC `[mm:ss.xx]` 时间轴歌词或普通逐行文本。 |
-| **`timbre`** | `AUDIO` | *(连线输入)* | **目标歌手的音色参考音频**。由 `LoadAudio` 节点接入一段该歌手 15–35 秒的演唱音频（若传入整首歌，插件会自动截取人声能量最饱满的约 28 秒片段）。 |
+| **`abc`** | `STRING` | `""` | **目标歌曲的 ABC 乐谱**。直接连接官方 `SheetSage2 Audio to ABC`（原曲扒谱翻唱）或 `YuE2 Generate ABC`（AI 作曲）的输出，也可手动粘贴双声部或单声部 ABC 乐谱。 |
+| **`style`** | `STRING` | `Mandarin female vocal, emotional C-pop ballad, ...` | **目标编曲、曲风与人声风格标签**（英文逗号分隔效果最佳）。决定最终伴奏乐器、情绪与制作质感；在 **0 段参考音色模式** 下同时决定歌手音色；在 **有参考音色模式** 下节点会自动将 `female vocals`/`male vocals` 等人声标签前置，避免摇滚曲风词干扰目标性别。 |
+| **`lyrics`** | `STRING` | `""` | **最终要唱出来的目标歌曲歌词**。支持三种格式：① `[Verse]`/`[Chorus]` 分段标签；② LRC `[mm:ss.xx]` 时间轴歌词；③ 普通逐行纯文本。**若连接了 `source_audio` 且此处留空**，插件会自动对原曲执行 Whisper 词级听写（含漏唱段二次重听）并联动 `lyrics_lookup` 获取标准时间轴 LRC！ |
 
-### 可选参数与模型共享端口（Optional）
+### 5.3 可选控件参数（Optional Widgets）
 
-| 参数名 | 类型 | 默认值 | 详细说明 |
-| :--- | :--- | :--- | :--- |
-| **`ckpt_name`** | `COMBO` | `yue2_3b_int8_convrot.safetensors` | 当未通过下方端口连线传入 `model`/`clip`/`vae` 时，从 `checkpoints` 目录加载的 YuE2 主模型（支持 `int8_convrot` 与 `bf16` 版本）。 |
-| **`seed`** | `INT` | `42` | 随机种子。影响人声演绎细节与伴奏编配生成。 |
-| **`steps`** | `INT` | `32` | NAR 流匹配采样步数。内部采用二阶 `dpm_2` + `sgm_uniform` 求解器，`32` 步等效 `64` 次 ODE 函数评估（与 `Ornn8/yue2-cover` 原版精度完全一致）。 |
-| **`max_retries`** | `INT` | `3` | 早停自动重试最大次数。YuE2 约有小概率在参考前缀结束后过早输出终止符，节点会在解码前即刻检测并自动换派生种子重采。 |
-| **`timbre_lyrics`** | `STRING` | `""`（留空） | **音色参考音频 `timbre` 片段中所唱的歌词**。默认留空即可（自动由 Whisper 识别并缓存）；也可手动填写以覆盖自动识别结果。 |
-| **`trim_seam`** | `BOOLEAN` | `True` | 切除前导参考音频后，自动检测并切除开头 15 秒内可能残留的静音间隙（`<-60 dB` 持续 `>=0.4s`）并做 30ms 平滑淡入。 |
-| **`auto_key_match`** | `BOOLEAN` | `True` | **跨性别/跨音域自动移调匹配**。当目标歌曲人声中位音高与参考歌手音域相差 `>=5` 个半音时（例如女声翻唱男声摇滚曲），自动整体同步移调乐谱（人声、伴奏、和弦与调号），避免 YuE2 在低音段被迫切回男声而在高音段切回女声；同音域翻唱自动保持原调不变。 |
-| **`lyrics_lookup`** | `BOOLEAN` | `True` | **在线歌词查询与纠错开关**（移植自 `Ornn8/yue2-cover/lyrics_step.py`，默认开启）。开启后自动通过网易云公开歌词接口检索标准带时间轴 LRC：既可自动纠正参考音色 `timbre` 的 Whisper 错别字，也可将未带时间轴的目标歌词自动升级为精确时间轴 LRC 以提升段落对齐精度；离线环境、原创词或改词翻唱会自动无损回退，也可随时手动关闭。 |
-| **`model`** | `MODEL` | *(未连接)* | 可选：接入官方 `Load Checkpoint (YuE2)` 的 `MODEL` 输出以共享显存权重。 |
-| **`clip`** | `CLIP` | *(未连接)* | 可选：接入官方 `Load Checkpoint (YuE2)` 的 `CLIP` 输出以共享显存权重。 |
-| **`vae`** | `VAE` | *(未连接)* | 可选：接入官方 `Load Checkpoint (YuE2)` 的 `VAE` 输出以共享显存权重。 |
-| **`audio_encoder`** | `AUDIO_ENCODER` | *(未连接)* | 可选：接入官方 `Load Audio Encoder (sheetsage2)` 的输出以复用同一个 SheetSage2 实例。 |
+| 参数名 | 类型 | 默认值 | 取值范围 / 选项 | 详细作用与推荐设置 |
+| :--- | :--- | :---: | :--- | :--- |
+| **`ckpt_name`** | `COMBO` | `yue2_3b_int8_convrot.safetensors` | `checkpoints/` 下的 YuE2 权重（`int8_convrot` / `bf16`） | 当未通过 `model`/`clip`/`vae` 端口连线时自动加载的 YuE2 主模型。`int8_convrot` 显存占用低（推荐 12–16 GB 显卡）；`bf16` 为全精度版（推荐 `>=16 GB` 显卡）。 |
+| **`seed`** | `INT` | `42` | `0` ~ `2^64 - 1` | 随机种子。控制 AR 语义采样与 NAR 声学解码；更换种子可获得不同的演绎细节与伴奏编配。 |
+| **`steps`** | `INT` | `32` | `4` ~ `128`（推荐 `24`–`48`） | NAR 流匹配去噪步数。内部使用二阶 `dpm_2` + `sgm_uniform`，`32` 步等效 `64` 次 ODE 评估（与原版精度一致）；调小可提速，调大可略微提升高频质感。 |
+| **`max_retries`** | `INT` | `3` | `1` ~ `6`（推荐 `3`） | 早停自动重试次数。YuE2 有小概率在参考前缀结束后提前输出结束符，节点会在声学解码前即刻拦截并自动换派生种子重试。 |
+| **`timbre_lyrics`** | `STRING` | `""`（留空） | 任意纯文本歌词 | 仅在**单段 `timbre`** 模式下生效：手动指定参考音频 `timbre` 里唱的歌词以覆盖 Whisper 自动识别。留空即可（自动由 Whisper `large-v3-turbo` 识别 + 缓存；传入 2 段以上参考音频时每段均自动独立识别）。 |
+| **`trim_seam`** | `BOOLEAN` | `True` | `True` / `False` | 切除前导参考音频后，自动检测并切除开头 15 秒内可能残留的静音间隙（`<-60 dB` 且持续 `>=0.4s`）并做 30ms 平滑淡入。建议保持 `True`。 |
+| **`auto_key_match`** | `BOOLEAN` | `True` | `True` / `False` | **跨性别/跨音域自动全谱移调**。当目标曲人声中位音高与参考歌手音域相差 `>=5` 半音时（如女声翻唱男声摇滚），自动同步移调人声、伴奏、和弦与调号，彻底防止低音切男声/高音切女声；同音域翻唱自动保持 `0` 移调。如需强制保留原调可关闭。 |
+| **`lyrics_lookup`** | `BOOLEAN` | `True` | `True` / `False` | **在线歌词查询与纠错开关**（移植自 `Ornn8/yue2-cover/lyrics_step.py`）。开启后通过网易云公开接口自动检索标准带时间轴 LRC：① 纠正参考音色 `timbre` 的 Whisper 错别字；② 将未带时间轴的目标歌词自动升级为带时间轴 LRC 以实现精确分段对齐与中文句尾连音。离线环境、原创词或改词翻唱自动无损回退；需要纯离线运行时可设为 `False`。 |
 
-### 输出（Output）
+### 5.4 可选音频与模型共享端口（Optional Inputs）
+
+| 参数名 | 类型 | 默认状态 | 详细作用与推荐用法 |
+| :--- | :--- | :---: | :--- |
+| **`timbre`** | `AUDIO` | *(未连接)* | **第 1 段目标歌手音色参考音频**（推荐 15–35s 清晰人声演唱片段）。所有 `timbre*` 均不连接时自动进入**纯 `style` 模式**。 |
+| **`timbre_2` ~ `timbre_4`** | `AUDIO` | *(未连接)* | **第 2–4 段同歌手参考音色音频**（例如该歌手的慢歌、摇滚、清唱等不同风格片段）。接入 2 段及以上时，自动按 BPM 拉伸率与鼓点占比（`drums`）智能选出最匹配目标曲的一段。 |
+| **`source_audio`** | `AUDIO` | *(未连接)* | **原曲音频（可选）**。接入后解锁两项能力：① 当 `lyrics` 留空时，自动运行原曲 Whisper 词级转录 + 漏唱段二次重听（`asr_step`）并联动 `lyrics_lookup` 生成完整带时间轴歌词，实现**免填歌词全自动翻唱**；② 当接入 2+ 段 `timbre` 时，自动计算原曲鼓点占比以精准匹配最合适的参考片段。 |
+| **`model` / `clip` / `vae`** | `MODEL` / `CLIP` / `VAE` | *(未连接)* | 可选：接入官方 `Load Checkpoint (YuE2)` 的对应输出以共享显存权重，优先级高于 `ckpt_name`。 |
+| **`audio_encoder`** | `AUDIO_ENCODER` | *(未连接)* | 可选：接入官方 `Load Audio Encoder (sheetsage2)` 输出以复用同一个 SheetSage2 显存实例。 |
+
+### 5.5 输出（Output）
 
 | 输出名 | 类型 | 说明 |
 | :--- | :--- | :--- |
-| **`audio`** | `AUDIO` | 合成后的完整翻唱歌曲（`48000 Hz` 双声道立体声），可直接连接 `SaveAudio`、`PreviewAudio` 或 `SaveAudioAdvanced`。 |
+| **`audio`** | `AUDIO` | 合成后的完整歌曲（`48000 Hz` 双声道立体声），可直接连接 `SaveAudio`、`PreviewAudio` 或 `SaveAudioAdvanced`。 |
 
 ---
 

@@ -300,6 +300,11 @@ def analyze_timbre_reference(
         if meta.get("prep_version") == PREP_VERSION and (
             user_ref_lines or meta.get("lyrics_lookup") == bool(lyrics_lookup)
         ):
+            if "drums" not in meta:
+                from .audio_features import measure_audio_features
+                w_cached, sr_cached = sf.read(str(wav_file), dtype="float32", always_2d=True)
+                meta["drums"] = measure_audio_features(w_cached, sr_cached)["drums"]
+                meta_file.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
             score_text = score_file.read_text(encoding="utf-8")
             lyrics = user_ref_lines if user_ref_lines else meta.get("lyrics") or ["la la la"]
             return {
@@ -381,6 +386,8 @@ def analyze_timbre_reference(
 
     vocal_pitches = [nt[1] for nt in parsed.voices["Vocal"].notes]
     vocal_midi_median = float(np.median(vocal_pitches)) if vocal_pitches else 72.0
+    from .audio_features import measure_audio_features
+    mix_feats = measure_audio_features(wav_48k, 48000)
 
     meta = {
         "prep_version": PREP_VERSION,
@@ -392,6 +399,7 @@ def analyze_timbre_reference(
         "seconds": round(duration_sec, 3),
         "score_quarters": str(Fraction(parsed.voices["Vocal"].time)),
         "vocal_midi_median": round(vocal_midi_median, 1),
+        "drums": mix_feats["drums"],
         "lyrics": auto_lyrics,
     }
     score_file.write_text(ref_abc, encoding="utf-8")

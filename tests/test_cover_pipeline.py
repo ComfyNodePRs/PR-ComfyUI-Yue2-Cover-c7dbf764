@@ -70,7 +70,9 @@ Z2|
 def test_node_schema_matches_requirements():
     assert "YuE2VoiceCover" in NODE_CLASS_MAPPINGS
     schema = YuE2VoiceCover.INPUT_TYPES()
-    assert list(schema["required"].keys()) == ["abc", "style", "lyrics", "timbre"]
+    assert list(schema["required"].keys()) == ["abc", "style", "lyrics"]
+    for opt in ("timbre", "timbre_2", "timbre_3", "timbre_4", "source_audio", "auto_key_match", "lyrics_lookup"):
+        assert opt in schema["optional"]
     assert YuE2VoiceCover.RETURN_TYPES == ("AUDIO",)
 
 
@@ -277,3 +279,48 @@ def test_lyrics_lookup_schema_and_offline_helpers():
 
     q = extract_query_lines(["没有什么能够阻挡", "你对自由的向往", "天马星空的生涯"])
     assert line_overlap(q, [t for _, t in parsed]) == 1.0
+
+
+def test_smart_multi_clip_reference_selection_uses_tempo_and_drums():
+    from yue2_cover_plugin.audio_features import select_best_reference
+
+    ballad_clip = {"name": "ballad", "true_bpm": 88.0, "drums": 0.12}
+    rock_clip = {"name": "rock", "true_bpm": 91.0, "drums": 0.45}
+    fast_clip = {"name": "fast", "true_bpm": 140.0, "drums": 0.42}
+
+    # For a 90 BPM rock song (drums=0.44), rock_clip beats ballad_clip even though both fit MAX_STRETCH
+    chosen, rep = select_best_reference([ballad_clip, rock_clip, fast_clip], target_bpm=90, target_drums=0.44)
+    assert chosen["name"] == "rock"
+    assert rep["chosen_index"] == 1
+
+    # For a 90 BPM acoustic ballad (drums=0.10), ballad_clip wins
+    chosen2, _ = select_best_reference([ballad_clip, rock_clip, fast_clip], target_bpm=90, target_drums=0.10)
+    assert chosen2["name"] == "ballad"
+
+
+def test_source_asr_noise_filter_and_unheard_spans():
+    from yue2_cover_plugin.source_asr import heard_noise, prompt_echo, unheard_spans
+
+    assert heard_noise("词曲" * 10, 1.0) is True
+    assert heard_noise("没有什么能够阻挡", 4.0) is False
+    assert prompt_echo("以下是一首中文歌曲的歌词以下是一首中文歌曲", "以下是一首中文歌曲的歌词。") is True
+    assert prompt_echo("没有什么能够阻挡", "以下是一首中文歌曲的歌词。") is False
+
+    # Notes from 0-5s are heard; notes from 10-15s are unheard -> should emit 1 refill span around [9.5, 15.5]
+    segs = [{"start": 0.0, "end": 5.0, "text": "没有什么能够阻挡", "words": [{"w": "没", "s": 0.5, "e": 1.0}, {"w": "挡", "s": 4.2, "e": 4.8}]}]
+    notes = [(0.5, 1.0), (4.2, 4.8), (10.0, 11.0), (11.2, 13.0), (13.2, 15.0)]
+    spans = unheard_spans(segs, notes)
+    assert len(spans) == 1
+    assert spans[0][0] == 9.5 and spans[0][1] == 15.5
+
+
+def test_zero_timbre_pure_style_lyrics_planner():
+    from yue2_cover_plugin.lyrics_planner import build_target_only_lyrics_and_ties
+
+    final_abc, formatted, lang = build_target_only_lyrics_and_ties(
+        REF_ABC, "[Verse]\n分手应该体面\n谁都不要说抱歉\n"
+    )
+    assert lang == "zh"
+    assert "[Verse]" in formatted
+    assert "分手应该体面" in formatted
+    assert parse_abc(final_abc).bpm == 80

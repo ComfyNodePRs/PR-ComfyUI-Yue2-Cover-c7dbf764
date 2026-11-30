@@ -624,3 +624,91 @@ def build_composite_lyrics_and_ties(
         + "\n"
     )
     return final_abc, formatted_lyrics, lang
+
+
+def build_target_only_lyrics_and_ties(
+    target_abc: str,
+    user_lyrics: str,
+) -> tuple[str, str, str]:
+    """Build section-aligned `[Section]` lyrics + Chinese held-tail ties without a voice reference prefix.
+
+    Used when 0 timbre clips are connected (pure `style`-driven YuE2 generation).
+    """
+    timeline = TargetScoreTimeline(target_abc)
+    sec_list = timeline.sections()
+
+    timed_lrc = parse_lrc(user_lyrics)
+    tagged_blocks = parse_tagged_blocks(user_lyrics) if len(timed_lrc) < 4 else None
+
+    ties: list[Fraction] = []
+    if len(timed_lrc) >= 4:
+        target_blocks, flat_lines, lyric_u, u_times, u_rel = _assign_lrc_to_sections(
+            timed_lrc, timeline, sec_list
+        )
+        lang = detect_language(flat_lines)
+        if lang == "zh" and lyric_u:
+            ties = held_tails(flat_lines, lyric_u, u_times, u_rel, timeline)
+    elif tagged_blocks is not None:
+        target_blocks = _assign_tagged_blocks_to_sections(tagged_blocks, sec_list)
+        flat_lines = [ln for blk in target_blocks for ln in blk]
+        lang = detect_language(flat_lines)
+    else:
+        plain_lines = [
+            re.sub(r"\s+", " ", ln).strip()
+            for ln in (user_lyrics or "").splitlines()
+            if UNIT.search(ln) and not SECTION_HEADER_RE.match(ln) and not BRACKET_LINE_RE.match(ln)
+        ]
+        target_blocks = _distribute_lines_by_notes(plain_lines, sec_list)
+        flat_lines = plain_lines
+        lang = detect_language(flat_lines)
+
+    if not ties and lang == "zh" and flat_lines:
+        syn_lines: list[str] = []
+        syn_units: list[tuple[str, int]] = []
+        syn_times: list[float] = []
+        syn_rel: list[bool] = []
+        for s_info, blk in zip(sec_list, target_blocks):
+            if not blk or s_info["note_count"] <= 0:
+                continue
+            sec_notes = [nt for nt in timeline.vocal.notes if s_info["q0"] <= nt[0] < s_info["q1"]]
+            if not sec_notes:
+                continue
+            t_start = timeline.seconds(sec_notes[0][0])
+            t_end = timeline.seconds(sec_notes[-1][0] + sec_notes[-1][2])
+            blk_units_list = [UNIT.findall(ln) for ln in blk]
+            n_sec_u = sum(len(u) for u in blk_units_list)
+            if n_sec_u <= 0:
+                continue
+            u_idx = 0
+            for ln, words in zip(blk, blk_units_list):
+                if not words:
+                    continue
+                li = len(syn_lines)
+                syn_lines.append(ln)
+                for w in words:
+                    frac = u_idx / max(1, n_sec_u - 1)
+                    syn_units.append((w.lower(), li))
+                    syn_times.append(t_start + frac * max(0.1, t_end - t_start))
+                    syn_rel.append(False)
+                    u_idx += 1
+        if syn_units:
+            ties = held_tails(syn_lines, syn_units, syn_times, syn_rel, timeline)
+
+    final_abc = tie_notes(target_abc, ties) if ties else target_abc
+    empty_sections = {
+        idx
+        for idx, blk in enumerate(target_blocks)
+        if not blk and (sec_list[idx]["note_count"] > 0 or sec_list[idx]["label"].lower() not in INSTRUMENTAL_LABELS)
+    }
+    if empty_sections:
+        final_abc = silence_vocal_in_sections(final_abc, empty_sections)
+
+    all_labels = [ln[2:].strip() for ln in final_abc.splitlines() if ln.startswith("% ")]
+    formatted_lyrics = (
+        "\n\n".join(
+            f"[{label.title()}]" + "".join(f"\n{ln}" for ln in blk)
+            for label, blk in zip(all_labels, target_blocks)
+        )
+        + "\n"
+    )
+    return final_abc, formatted_lyrics, lang

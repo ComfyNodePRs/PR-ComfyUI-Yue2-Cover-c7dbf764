@@ -412,6 +412,52 @@ def generate_voice_cover_conditioning(
     return conditioning, total_seconds, receipt
 
 
+@torch.inference_mode()
+def generate_style_only_conditioning(
+    clip,
+    style: str,
+    target_lyrics: str,
+    target_abc: str,
+    cot_mode: str,
+    target_seconds: float,
+    seed: int,
+    temperature: float = 1.0,
+    top_p: float = 0.95,
+    top_k: int = 100,
+    repetition_penalty: float = 1.2,
+    cfg_scale: float = 1.0,
+) -> tuple[list, float, dict]:
+    """Run standard YuE2 AR conditioning without a forced voice prefix (pure `style`-driven mode)."""
+    from comfy.text_encoders.yue2 import FRAMES_PER_SECOND
+
+    requested_frames = max(50, math.ceil(target_seconds * FRAMES_PER_SECOND * 1.12))
+    tokens = clip.tokenize(
+        style,
+        lyrics=target_lyrics,
+        cot=cot_mode,
+        seed=int(seed) & 0x7FFFFFFF,
+        abc=target_abc,
+        max_tokens=requested_frames,
+        temperature=temperature,
+        top_p=top_p,
+        top_k=top_k,
+        repetition_penalty=repetition_penalty,
+        cfg_scale=cfg_scale,
+    )
+    conditioning = clip.encode_from_tokens_scheduled(tokens)
+    meta = conditioning[0][1]
+    total_frames = int(meta.get("yue2_frames", requested_frames))
+    total_seconds = total_frames / FRAMES_PER_SECOND
+    receipt = {
+        "chosen_seed": int(seed) & 0x7FFFFFFF,
+        "forced_frames": 0,
+        "new_frames": total_frames,
+        "total_frames": total_frames,
+        "early_stops": [],
+    }
+    return conditioning, total_seconds, receipt
+
+
 def synthesize_audio_from_conditioning(
     model,
     vae,

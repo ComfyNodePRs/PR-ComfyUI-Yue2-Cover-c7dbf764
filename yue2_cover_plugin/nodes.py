@@ -15,17 +15,25 @@ import numpy as np
 import torch
 
 from .abc_tools import ensure_opening_chord, parse_abc, sanitize_target_abc, transpose_abc
+from .audio_features import measure_audio_features, select_best_reference
 from .downloader import MODEL_SPECS, ensure_model, get_checkpoints_dir
 from .generator import (
     cut_prefix_and_trim_seam,
+    generate_style_only_conditioning,
     generate_voice_cover_conditioning,
     load_yue2_bundle,
     synthesize_audio_from_conditioning,
 )
 from .lyrics_lookup import upgrade_target_lyrics_to_lrc
-from .lyrics_planner import build_composite_lyrics_and_ties, detect_language, format_style
+from .lyrics_planner import (
+    build_composite_lyrics_and_ties,
+    build_target_only_lyrics_and_ties,
+    detect_language,
+    format_style,
+)
 from .realaudio_encoder import encode_audio_to_semantic_tokens, validate_codes
-from .reference_prep import analyze_timbre_reference, build_reference_composite_plan
+from .reference_prep import _audio_dict_to_np, analyze_timbre_reference, build_reference_composite_plan
+from .source_asr import transcribe_source_audio_to_lrc
 
 logger = logging.getLogger("ComfyUI-Yue2-Cover")
 
@@ -84,13 +92,7 @@ class YuE2VoiceCover:
                         "multiline": True,
                         "dynamicPrompts": True,
                         "default": "",
-                        "tooltip": "Target song lyrics ([Verse]/[Chorus] blocks, LRC [mm:ss.xx] timestamps, or plain lines).",
-                    },
-                ),
-                "timbre": (
-                    "AUDIO",
-                    {
-                        "tooltip": "Target singer voice reference audio (音色参考音频, recommended 15-35s singing clip).",
+                        "tooltip": "Target song lyrics ([Verse]/[Chorus] blocks, LRC [mm:ss.xx] timestamps, or plain lines). Leave empty when `source_audio` is connected to auto-transcribe with Whisper (+ optional NetEase LRC lookup).",
                     },
                 ),
             },
@@ -159,6 +161,36 @@ class YuE2VoiceCover:
                         "tooltip": "Online lyrics lookup (NetEase Cloud Music LRC): automatically corrects Whisper reference typos and upgrades untimed target lyrics to timestamped LRC for exact section alignment (silently falls back if offline or for original/custom lyrics).",
                     },
                 ),
+                "timbre": (
+                    "AUDIO",
+                    {
+                        "tooltip": "Optional 1st singer voice reference audio (15-35s). Leave ALL `timbre*` unconnected to generate purely from `style` without voice cloning.",
+                    },
+                ),
+                "timbre_2": (
+                    "AUDIO",
+                    {
+                        "tooltip": "Optional 2nd singer timbre clip. When 2+ clips are connected, the node automatically selects the clip best matching the target song's BPM and drum density.",
+                    },
+                ),
+                "timbre_3": (
+                    "AUDIO",
+                    {
+                        "tooltip": "Optional 3rd singer timbre clip for multi-clip smart selection.",
+                    },
+                ),
+                "timbre_4": (
+                    "AUDIO",
+                    {
+                        "tooltip": "Optional 4th singer timbre clip for multi-clip smart selection.",
+                    },
+                ),
+                "source_audio": (
+                    "AUDIO",
+                    {
+                        "tooltip": "Optional original song audio. Enables automatic Whisper ASR (with unheard-span refill) when `lyrics` is empty, and HPSS drum-density matching when 2+ timbre clips are provided.",
+                    },
+                ),
                 "model": (
                     "MODEL",
                     {
@@ -201,7 +233,6 @@ class YuE2VoiceCover:
         abc: str,
         style: str,
         lyrics: str,
-        timbre: dict,
         ckpt_name: str = MODEL_SPECS["yue2_int8"]["filename"],
         seed: int = 42,
         steps: int = 32,
@@ -210,6 +241,11 @@ class YuE2VoiceCover:
         trim_seam: bool = True,
         auto_key_match: bool = True,
         lyrics_lookup: bool = True,
+        timbre: dict | None = None,
+        timbre_2: dict | None = None,
+        timbre_3: dict | None = None,
+        timbre_4: dict | None = None,
+        source_audio: dict | None = None,
         model=None,
         clip=None,
         vae=None,
@@ -224,16 +260,97 @@ class YuE2VoiceCover:
         target_score = parse_abc(clean_target_abc)
         has_chords = len(target_score.voices["Vocal"].chords) > 0
         cot_mode = "full" if has_chords else "melody"
-        lang_hint = detect_language(lyrics)
+        target_seconds = float(target_score.voices["Vocal"].time) * 60.0 / target_score.bpm
 
-        # 2. Transcribe & analyze singer timbre reference audio (cached by audio SHA-256)
-        ref_info = analyze_timbre_reference(
-            timbre=timbre,
-            timbre_lyrics=timbre_lyrics,
-            audio_encoder=audio_encoder,
-            checkpoints_dir=checkpoints_dir,
-            language_hint=lang_hint if lang_hint != "other" else "",
-            lyrics_lookup=lyrics_lookup,
+        # 1b. Optional automatic Whisper ASR on `source_audio` when `lyrics` is empty
+        working_lyrics = lyrics or ""
+        if not working_lyrics.strip() and source_audio is not None:
+            working_lyrics = transcribe_source_audio_to_lrc(
+                source_audio=source_audio,
+                target_abc=clean_target_abc,
+                checkpoints_dir=checkpoints_dir,
+                lyrics_lookup=lyrics_lookup,
+            )
+
+        lang_hint = detect_language(working_lyrics)
+
+        # Collect all connected timbre clips (0 = pure style mode, 1 = single clip, 2+ = smart selection)
+        timbre_clips = [t for t in (timbre, timbre_2, timbre_3, timbre_4) if t is not None]
+
+        # === ZERO-TIMBRE PURE-STYLE MODE ===
+        if not timbre_clips:
+            if has_chords:
+                clean_target_abc = ensure_opening_chord(clean_target_abc)
+                target_score = parse_abc(clean_target_abc)
+
+            effective_lyrics = (
+                upgrade_target_lyrics_to_lrc(working_lyrics, target_seconds)
+                if lyrics_lookup
+                else working_lyrics
+            )
+            final_abc, target_lyrics, detected_lang = build_target_only_lyrics_and_ties(
+                target_abc=clean_target_abc,
+                user_lyrics=effective_lyrics,
+            )
+            final_style = format_style(style, detected_lang, bpm=target_score.bpm)
+
+            if model is None or clip is None or vae is None:
+                loaded_model, loaded_clip, loaded_vae = load_yue2_bundle(ckpt_name, checkpoints_dir)
+                model = model or loaded_model
+                clip = clip or loaded_clip
+                vae = vae or loaded_vae
+
+            conditioning, total_seconds, receipt = generate_style_only_conditioning(
+                clip=clip,
+                style=final_style,
+                target_lyrics=target_lyrics,
+                target_abc=final_abc,
+                cot_mode=cot_mode,
+                target_seconds=target_seconds,
+                seed=seed,
+            )
+            full_audio = synthesize_audio_from_conditioning(
+                model=model,
+                vae=vae,
+                conditioning=conditioning,
+                total_seconds=total_seconds,
+                seed=receipt["chosen_seed"],
+                steps=steps,
+                cfg=1.0,
+                sampler_name="dpm_2",
+                scheduler="sgm_uniform",
+                checkpoints_dir=checkpoints_dir,
+                apply_v9_nar_lora=False,
+            )
+            out_dur = full_audio["waveform"].shape[-1] / full_audio["sample_rate"]
+            logger.info(
+                "YuE2VoiceCover (pure-style mode, no timbre) finished: seed=%d, cover=%.2fs",
+                receipt["chosen_seed"],
+                out_dur,
+            )
+            return (full_audio,)
+
+        # === VOICE-PRESERVING COVER MODE (1 OR MORE TIMBRE CLIPS) ===
+        # 2. Analyze all connected timbre clips (cached by SHA-256) and smart-select best match if 2+
+        analyzed_refs = [
+            analyze_timbre_reference(
+                timbre=clip_audio,
+                timbre_lyrics=(timbre_lyrics if len(timbre_clips) == 1 else ""),
+                audio_encoder=audio_encoder,
+                checkpoints_dir=checkpoints_dir,
+                language_hint=lang_hint if lang_hint != "other" else "",
+                lyrics_lookup=lyrics_lookup,
+            )
+            for clip_audio in timbre_clips
+        ]
+        target_drums = None
+        if len(analyzed_refs) > 1 and source_audio is not None:
+            src_np, src_sr = _audio_dict_to_np(source_audio)
+            target_drums = measure_audio_features(src_np, src_sr)["drums"]
+        ref_info, _sel_report = select_best_reference(
+            candidates=analyzed_refs,
+            target_bpm=target_score.bpm,
+            target_drums=target_drums,
         )
 
         # 2b. Optional automatic vocal-range key matching (prevents male/female voice flipping on cross-gender covers)
@@ -276,9 +393,9 @@ class YuE2VoiceCover:
 
         # 4. Optional online published LRC lookup + section-aligned composite lyrics & Chinese held-note ties
         effective_lyrics = (
-            upgrade_target_lyrics_to_lrc(lyrics, comp_plan["target_seconds"])
+            upgrade_target_lyrics_to_lrc(working_lyrics, comp_plan["target_seconds"])
             if lyrics_lookup
-            else lyrics
+            else working_lyrics
         )
         final_composite_abc, composite_lyrics, detected_lang = build_composite_lyrics_and_ties(
             composite_abc=comp_plan["composite_abc"],
