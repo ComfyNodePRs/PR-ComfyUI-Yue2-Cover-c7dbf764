@@ -1,9 +1,10 @@
 """ComfyUI custom nodes for voice-preserving YuE2 song covers (Ornn8/yue2-cover).
 
-Designed to combine directly with ComfyUI's official YuE2 nodes:
-- `SheetSage2AudioToABC` (from a reference song) -> `abc`
-- `YuE2GenerateABC` (from style + lyrics) -> `abc`
-feeding `(abc, style, lyrics, timbre)` into `YuE2VoiceCover` -> synthesized `AUDIO`.
+Two decoupled nodes designed to combine with ComfyUI's official YuE2 nodes:
+1. `YuE2AudioToLyrics`: Audio -> LRC/text lyrics via HuggingFace Whisper (`ComfyUI/models/whisper/`)
+   with optional NetEase Cloud Music online lyrics lookup & typo correction.
+2. `YuE2VoiceCover`: `(model, clip, vae, abc, style, lyrics, [timbre], [timbre_lyrics])` -> `audio`.
+   Does zero lyrics ASR internally.
 """
 
 from __future__ import annotations
@@ -11,75 +12,154 @@ from __future__ import annotations
 import hashlib
 import logging
 from pathlib import Path
+
 import numpy as np
-import torch
 
 from .abc_tools import parse_abc, sanitize_target_abc, transpose_abc
-from .audio_features import measure_audio_features, select_best_reference
-from .downloader import MODEL_SPECS, ensure_model, get_checkpoints_dir
+from .downloader import ensure_model, get_checkpoints_dir
 from .generator import (
     cut_prefix_and_trim_seam,
     generate_style_only_conditioning,
     generate_voice_cover_conditioning,
-    load_yue2_bundle,
     synthesize_audio_from_conditioning,
 )
-from .lyrics_lookup import upgrade_target_lyrics_to_lrc
 from .lyrics_planner import (
     build_composite_lyrics_and_ties,
     build_target_only_lyrics_and_ties,
-    detect_language,
     format_style,
 )
 from .realaudio_encoder import encode_audio_to_semantic_tokens, validate_codes
 from .reference_prep import (
-    _audio_dict_to_np,
-    _get_sheetsage_encoder,
     analyze_timbre_reference,
     build_reference_composite_plan,
 )
 from .source_asr import transcribe_source_audio_to_lrc
+from .whisper_backend import DEFAULT_WHISPER_DIRNAME, list_whisper_model_options
 
 logger = logging.getLogger("ComfyUI-Yue2-Cover")
 
 
-def _checkpoint_dropdown_options() -> tuple[list[str], str]:
-    default_int8 = MODEL_SPECS["yue2_int8"]["filename"]
-    default_bf16 = MODEL_SPECS["yue2_bf16"]["filename"]
-    options: list[str] = []
-    try:
-        import folder_paths
-        for name in folder_paths.get_filename_list("checkpoints"):
-            # Hide auxiliary sub-weights in yue2_cover/ from main YuE2 checkpoint dropdown
-            if not str(name).replace("\\", "/").startswith("yue2_cover/") and "sheetsage2" not in str(name).lower():
-                options.append(name)
-    except Exception:
-        pass
+class YuE2AudioToLyrics:
+    """Dedicated Lyrics Recognition & Lookup Node: `audio -> lyrics` (Whisper + optional NetEase LRC lookup)."""
 
-    for builtin in (default_int8, default_bf16):
-        if builtin not in options:
-            options.append(builtin)
-
-    preferred = default_int8 if default_int8 in options else options[0]
-    return options, preferred
-
-
-class YuE2VoiceCover:
-    """Keep-Timbre YuE2 Song Cover Node: `(abc, style, lyrics, timbre) -> audio`."""
-
-    SEARCH_ALIASES = ["yue2 cover", "voice cover", "timbre cover", "音色翻唱", "翻唱"]
+    SEARCH_ALIASES = ["yue2 lyrics", "audio to lyrics", "whisper lyrics", "听歌识词", "歌词识别"]
 
     @classmethod
     def INPUT_TYPES(cls):
-        ckpt_options, default_ckpt = _checkpoint_dropdown_options()
         return {
             "required": {
+                "audio": (
+                    "AUDIO",
+                    {
+                        "tooltip": "Input song or singer reference clip to transcribe into timed LRC / plain lyrics.",
+                    },
+                ),
+            },
+            "optional": {
+                "whisper_model": (
+                    list_whisper_model_options(),
+                    {
+                        "default": DEFAULT_WHISPER_DIRNAME,
+                        "tooltip": "HuggingFace Whisper model under `ComfyUI/models/whisper/` (defaults to `whisper-small`; local folders appear first).",
+                    },
+                ),
+                "asr_language": (
+                    ["auto", "zh", "en", "ja", "ko", "yue"],
+                    {
+                        "default": "auto",
+                        "tooltip": "Language for Whisper lyrics ASR (`auto` uses probability-weighted multi-window audio detection; pick explicitly if needed).",
+                    },
+                ),
+                "lyrics_lookup": (
+                    "BOOLEAN",
+                    {
+                        "default": True,
+                        "tooltip": "Online lyrics lookup (NetEase Cloud Music LRC): upgrades recognized lyrics to official timed LRC and corrects Whisper typos (falls back silently if offline or for original songs).",
+                    },
+                ),
                 "abc": (
                     "STRING",
                     {
                         "multiline": True,
                         "default": "",
-                        "tooltip": "ABC notation score (from `SheetSage2 Audio to ABC` or `YuE2 Generate ABC`). Can be left empty if `source_audio` is connected—the node will auto-transcribe `source_audio` with SheetSage2.",
+                        "tooltip": "Optional ABC score from `SheetSage2 Audio to ABC`. When connected, enables vocal-note unheard-span refilling if online lookup does not match.",
+                    },
+                ),
+            },
+        }
+
+    RETURN_TYPES = ("STRING",)
+    RETURN_NAMES = ("lyrics",)
+    FUNCTION = "recognize_lyrics"
+    CATEGORY = "audio/yue2"
+    DESCRIPTION = (
+        "Recognize song or reference-clip lyrics from audio using HuggingFace Whisper "
+        "(`ComfyUI/models/whisper/`, default `whisper-small`) with built-in vocal-focus HPSS "
+        "preprocessing and optional NetEase Cloud Music LRC lookup."
+    )
+
+    def recognize_lyrics(
+        self,
+        audio: dict,
+        whisper_model: str = DEFAULT_WHISPER_DIRNAME,
+        asr_language: str = "auto",
+        lyrics_lookup: bool = True,
+        abc: str = "",
+    ):
+        checkpoints_dir = get_checkpoints_dir()
+        resolved_lang = "" if asr_language == "auto" else asr_language
+
+        clean_abc = ""
+        if (abc or "").strip():
+            try:
+                clean_abc = sanitize_target_abc(abc)
+            except Exception as exc:
+                logger.warning("Ignoring invalid optional ABC in YuE2AudioToLyrics (%s).", exc)
+
+        lyrics_out = transcribe_source_audio_to_lrc(
+            source_audio=audio,
+            target_abc=clean_abc,
+            checkpoints_dir=checkpoints_dir,
+            lyrics_lookup=lyrics_lookup,
+            language_hint=resolved_lang,
+            whisper_model=whisper_model,
+        )
+        return (lyrics_out.strip(),)
+
+
+class YuE2VoiceCover:
+    """Keep-Timbre YuE2 Song Cover Node: `(model, clip, vae, abc, style, lyrics, [timbre]) -> audio`."""
+
+    SEARCH_ALIASES = ["yue2 cover", "voice cover", "timbre cover", "音色翻唱", "翻唱"]
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "model": (
+                    "MODEL",
+                    {
+                        "tooltip": "Connect MODEL from official Load Checkpoint (YuE2).",
+                    },
+                ),
+                "clip": (
+                    "CLIP",
+                    {
+                        "tooltip": "Connect CLIP from official Load Checkpoint (YuE2).",
+                    },
+                ),
+                "vae": (
+                    "VAE",
+                    {
+                        "tooltip": "Connect VAE from official Load Checkpoint (YuE2).",
+                    },
+                ),
+                "abc": (
+                    "STRING",
+                    {
+                        "multiline": True,
+                        "default": "",
+                        "tooltip": "Required ABC notation score. Connect `abc` from official `SheetSage2 Audio to ABC` or `YuE2 Generate ABC`.",
                     },
                 ),
                 "style": (
@@ -97,18 +177,11 @@ class YuE2VoiceCover:
                         "multiline": True,
                         "dynamicPrompts": True,
                         "default": "",
-                        "tooltip": "Target song lyrics ([Verse]/[Chorus] blocks, LRC [mm:ss.xx] timestamps, or plain lines). Leave empty when `source_audio` is connected to auto-transcribe with Whisper (+ optional NetEase LRC lookup).",
+                        "tooltip": "Required target song lyrics ([Verse]/[Chorus] blocks, LRC [mm:ss.xx] timestamps, or plain lines). Connect `YuE2 Audio to Lyrics` or paste manually.",
                     },
                 ),
             },
             "optional": {
-                "ckpt_name": (
-                    ckpt_options,
-                    {
-                        "default": default_ckpt,
-                        "tooltip": "YuE2 3B checkpoint in ComfyUI/models/checkpoints (auto-downloaded on first run if missing).",
-                    },
-                ),
                 "seed": (
                     "INT",
                     {
@@ -142,76 +215,27 @@ class YuE2VoiceCover:
                     {
                         "multiline": True,
                         "default": "",
-                        "tooltip": "Optional lyrics sung in `timbre` audio. Leave empty to transcribe automatically with Whisper.",
+                        "tooltip": "Lyrics sung in the `timbre` reference clip (required when `timbre` is connected; paste manually or connect `YuE2 Audio to Lyrics`).",
                     },
                 ),
                 "trim_seam": (
                     "BOOLEAN",
                     {
                         "default": True,
-                        "tooltip": "Automatically trim any dead-air gap right after cutting off the voice reference prefix.",
+                        "tooltip": "Trim leading dead air after cutting off the reference voice prefix.",
                     },
                 ),
                 "auto_key_match": (
                     "BOOLEAN",
                     {
                         "default": True,
-                        "tooltip": "Automatically transpose target score key when singer timbre vocal range differs by >=5 semitones (e.g. female covering male song), preventing male/female voice flipping.",
-                    },
-                ),
-                "lyrics_lookup": (
-                    "BOOLEAN",
-                    {
-                        "default": True,
-                        "tooltip": "Online lyrics lookup (NetEase Cloud Music LRC): automatically corrects Whisper reference typos and upgrades untimed target lyrics to timestamped LRC for exact section alignment (silently falls back if offline or for original/custom lyrics).",
+                        "tooltip": "Automatically transpose the target ABC score when the singer's vocal register differs by >=5 semitones (prevents male/female voice flipping on cross-gender covers).",
                     },
                 ),
                 "timbre": (
                     "AUDIO",
                     {
-                        "tooltip": "Optional 1st singer voice reference audio (15-35s). Leave ALL `timbre*` unconnected to generate purely from `style` without voice cloning.",
-                    },
-                ),
-                "timbre_2": (
-                    "AUDIO",
-                    {
-                        "tooltip": "Optional 2nd singer timbre clip. When 2+ clips are connected, the node automatically selects the clip best matching the target song's BPM and drum density.",
-                    },
-                ),
-                "timbre_3": (
-                    "AUDIO",
-                    {
-                        "tooltip": "Optional 3rd singer timbre clip for multi-clip smart selection.",
-                    },
-                ),
-                "timbre_4": (
-                    "AUDIO",
-                    {
-                        "tooltip": "Optional 4th singer timbre clip for multi-clip smart selection.",
-                    },
-                ),
-                "source_audio": (
-                    "AUDIO",
-                    {
-                        "tooltip": "Optional original song audio. Enables automatic Whisper ASR (with unheard-span refill) when `lyrics` is empty, and HPSS drum-density matching when 2+ timbre clips are provided.",
-                    },
-                ),
-                "model": (
-                    "MODEL",
-                    {
-                        "tooltip": "Optional: connect MODEL from official Load Checkpoint (YuE2) to share loaded weights.",
-                    },
-                ),
-                "clip": (
-                    "CLIP",
-                    {
-                        "tooltip": "Optional: connect CLIP from official Load Checkpoint (YuE2) to share loaded weights.",
-                    },
-                ),
-                "vae": (
-                    "VAE",
-                    {
-                        "tooltip": "Optional: connect VAE from official Load Checkpoint (YuE2) to share loaded weights.",
+                        "tooltip": "Optional singer voice reference audio (15-35s). Leave unconnected to generate purely from `style` without voice cloning.",
                     },
                 ),
                 "audio_encoder": (
@@ -229,99 +253,52 @@ class YuE2VoiceCover:
     CATEGORY = "audio/yue2"
     DESCRIPTION = (
         "Zero-shot voice-preserving song cover based on Ornn8/yue2-cover. "
-        "Connect `abc` from official `SheetSage2 Audio to ABC` or `YuE2 Generate ABC`, "
-        "provide `style`, `lyrics`, and singer `timbre` (AUDIO), and synthesize the full cover song."
+        "Connect `model`, `clip`, `vae` from Load Checkpoint (YuE2), `abc` from `SheetSage2 Audio to ABC` "
+        "or `YuE2 Generate ABC`, provide `style`, required `lyrics`, and optional single `timbre` (+ `timbre_lyrics`). "
+        "Use `YuE2 Audio to Lyrics` upstream for automatic Whisper lyrics recognition & online lookup."
     )
 
     def generate_cover(
         self,
+        model,
+        clip,
+        vae,
         abc: str,
         style: str,
         lyrics: str,
-        ckpt_name: str = MODEL_SPECS["yue2_int8"]["filename"],
         seed: int = 42,
         steps: int = 32,
         max_retries: int = 3,
         timbre_lyrics: str = "",
         trim_seam: bool = True,
         auto_key_match: bool = True,
-        lyrics_lookup: bool = True,
         timbre: dict | None = None,
-        timbre_2: dict | None = None,
-        timbre_3: dict | None = None,
-        timbre_4: dict | None = None,
-        source_audio: dict | None = None,
-        model=None,
-        clip=None,
-        vae=None,
         audio_encoder=None,
     ):
         import comfy.model_management
 
         checkpoints_dir = get_checkpoints_dir()
 
-        # 1. Resolve target ABC: use `abc` if provided, else auto-transcribe `source_audio` via SheetSage2
-        raw_abc = (abc or "").strip()
-        if not raw_abc:
-            if source_audio is None:
-                raise ValueError(
-                    "Empty ABC score input: provide `abc` or connect `source_audio` (at least one is required)."
-                )
-            import comfy.audio
-            from comfy.audio_encoders.sheetsage2_abc import events_to_abc
+        # 1. Validate required ABC score and required lyrics
+        clean_target_abc = sanitize_target_abc(abc)
+        working_lyrics = (lyrics or "").strip()
+        if not working_lyrics:
+            raise ValueError(
+                "Empty `lyrics` input. Provide target song lyrics or connect `YuE2 Audio to Lyrics` to `lyrics`."
+            )
 
-            logger.info("`abc` is empty; auto-transcribing `source_audio` with SheetSage2 ...")
-            src_wf = source_audio["waveform"]
-            src_sr = int(source_audio["sample_rate"])
-            if src_wf.ndim == 2:
-                src_wf = src_wf[None]
-            mono_24k = comfy.audio.resample(src_wf.float().mean(dim=1), src_sr, 24000)
-            sheetsage = _get_sheetsage_encoder(audio_encoder=audio_encoder, checkpoints_dir=checkpoints_dir)
-            comfy.model_management.load_model_gpu(sheetsage.patcher)
-            with torch.inference_mode():
-                events = sheetsage.model.transcribe(mono_24k.to(sheetsage.load_device))
-            raw_abc = events_to_abc(events, mono_24k.shape[-1] / 24000.0, melody_only=False)
-
-        # Validate & normalize incoming ABC score (supports both `full` with chords and `melody` without chords)
-        clean_target_abc = sanitize_target_abc(raw_abc)
         target_score = parse_abc(clean_target_abc)
         has_chords = len(target_score.voices["Vocal"].chords) > 0
         cot_mode = "full" if has_chords else "melody"
         target_seconds = float(target_score.voices["Vocal"].time) * 60.0 / target_score.bpm
 
-        # 1b. Optional automatic Whisper ASR on `source_audio` when `lyrics` is empty
-        working_lyrics = lyrics or ""
-        if not working_lyrics.strip() and source_audio is not None:
-            working_lyrics = transcribe_source_audio_to_lrc(
-                source_audio=source_audio,
-                target_abc=clean_target_abc,
-                checkpoints_dir=checkpoints_dir,
-                lyrics_lookup=lyrics_lookup,
-            )
-
-        lang_hint = detect_language(working_lyrics)
-
-        # Collect all connected timbre clips (0 = pure style mode, 1 = single clip, 2+ = smart selection)
-        timbre_clips = [t for t in (timbre, timbre_2, timbre_3, timbre_4) if t is not None]
-
         # === ZERO-TIMBRE PURE-STYLE MODE ===
-        if not timbre_clips:
-            effective_lyrics = (
-                upgrade_target_lyrics_to_lrc(working_lyrics, target_seconds)
-                if lyrics_lookup
-                else working_lyrics
-            )
+        if timbre is None:
             final_abc, target_lyrics, detected_lang = build_target_only_lyrics_and_ties(
                 target_abc=clean_target_abc,
-                user_lyrics=effective_lyrics,
+                user_lyrics=working_lyrics,
             )
             final_style = format_style(style, detected_lang, bpm=target_score.bpm)
-
-            if model is None or clip is None or vae is None:
-                loaded_model, loaded_clip, loaded_vae = load_yue2_bundle(ckpt_name, checkpoints_dir)
-                model = model or loaded_model
-                clip = clip or loaded_clip
-                vae = vae or loaded_vae
 
             conditioning, total_seconds, receipt = generate_style_only_conditioning(
                 clip=clip,
@@ -353,27 +330,13 @@ class YuE2VoiceCover:
             )
             return (full_audio,)
 
-        # === VOICE-PRESERVING COVER MODE (1 OR MORE TIMBRE CLIPS) ===
-        # 2. Analyze all connected timbre clips (cached by SHA-256) and smart-select best match if 2+
-        analyzed_refs = [
-            analyze_timbre_reference(
-                timbre=clip_audio,
-                timbre_lyrics=(timbre_lyrics if len(timbre_clips) == 1 else ""),
-                audio_encoder=audio_encoder,
-                checkpoints_dir=checkpoints_dir,
-                language_hint=lang_hint if lang_hint != "other" else "",
-                lyrics_lookup=lyrics_lookup,
-            )
-            for clip_audio in timbre_clips
-        ]
-        target_drums = None
-        if len(analyzed_refs) > 1 and source_audio is not None:
-            src_np, src_sr = _audio_dict_to_np(source_audio)
-            target_drums = measure_audio_features(src_np, src_sr)["drums"]
-        ref_info, _sel_report = select_best_reference(
-            candidates=analyzed_refs,
-            target_bpm=target_score.bpm,
-            target_drums=target_drums,
+        # === SINGLE-TIMBRE VOICE-PRESERVING COVER MODE ===
+        # 2. Analyze single timbre clip (cached by SHA-256; never runs Whisper inside main node)
+        ref_info = analyze_timbre_reference(
+            timbre=timbre,
+            timbre_lyrics=timbre_lyrics,
+            audio_encoder=audio_encoder,
+            checkpoints_dir=checkpoints_dir,
         )
 
         # 2b. Optional automatic vocal-range key matching (prevents male/female voice flipping on cross-gender covers)
@@ -387,7 +350,6 @@ class YuE2VoiceCover:
                 if abs(raw_shift) >= 5:
                     tgt_p10 = float(np.percentile(tgt_pitches, 10))
                     tgt_p90 = float(np.percentile(tgt_pitches, 90))
-                    # Clamp shift so the transposed vocal range stays comfortable for the target singer
                     if raw_shift > 0:
                         key_shift = min(raw_shift, 7, max(0, int(round(80.0 - tgt_p90))))
                     else:
@@ -409,18 +371,13 @@ class YuE2VoiceCover:
             melody_only=(not has_chords),
         )
 
-        # 4. Optional online published LRC lookup + section-aligned composite lyrics & Chinese held-note ties
-        effective_lyrics = (
-            upgrade_target_lyrics_to_lrc(working_lyrics, comp_plan["target_seconds"])
-            if lyrics_lookup
-            else working_lyrics
-        )
+        # 4. Section-aligned composite lyrics & Chinese held-note ties
         final_composite_abc, composite_lyrics, detected_lang = build_composite_lyrics_and_ties(
             composite_abc=comp_plan["composite_abc"],
             target_abc=clean_target_abc,
             boundary_quarters=comp_plan["boundary_quarters"],
             ref_lyrics=ref_info["lyrics"],
-            user_lyrics=effective_lyrics,
+            user_lyrics=working_lyrics,
         )
         final_style = format_style(style, detected_lang, bpm=target_score.bpm)
 
@@ -451,14 +408,7 @@ class YuE2VoiceCover:
             prefix_cache.parent.mkdir(parents=True, exist_ok=True)
             np.save(prefix_cache, semantic_prefix, allow_pickle=False)
 
-        # 6. Load YuE2 (MODEL, CLIP, VAE) if not passed via optional inputs
-        if model is None or clip is None or vae is None:
-            loaded_model, loaded_clip, loaded_vae = load_yue2_bundle(ckpt_name, checkpoints_dir)
-            model = model or loaded_model
-            clip = clip or loaded_clip
-            vae = vae or loaded_vae
-
-        # 7. Forced-Prefix AR semantic generation (with automatic early-stop detection & fresh-seed retry)
+        # 6. Forced-Prefix AR semantic generation (with automatic early-stop detection & fresh-seed retry)
         conditioning, total_seconds, receipt = generate_voice_cover_conditioning(
             clip=clip,
             style=final_style,
@@ -472,7 +422,7 @@ class YuE2VoiceCover:
             max_retries=max_retries,
         )
 
-        # 8. NAR flow-matching synthesis (with Joint-v9 NAR LoRA) + Audio VAE decode
+        # 7. NAR flow-matching synthesis (with Joint-v9 NAR LoRA) + Audio VAE decode
         full_audio = synthesize_audio_from_conditioning(
             model=model,
             vae=vae,
@@ -487,7 +437,7 @@ class YuE2VoiceCover:
             apply_v9_nar_lora=True,
         )
 
-        # 9. Cut off the singer voice-prompt prefix at the exact bar boundary & trim any seam dead air
+        # 8. Cut off the singer voice-prompt prefix at the exact bar boundary & trim any seam dead air
         cover_audio, trimmed_sec = cut_prefix_and_trim_seam(
             audio_dict=full_audio,
             reference_seconds=comp_plan["reference_seconds"],
@@ -510,8 +460,10 @@ class YuE2VoiceCover:
 
 NODE_CLASS_MAPPINGS = {
     "YuE2VoiceCover": YuE2VoiceCover,
+    "YuE2AudioToLyrics": YuE2AudioToLyrics,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
-    "YuE2VoiceCover": "YuE2 Voice Cover (保持音色翻唱)",
+    "YuE2VoiceCover": "YuE2 Voice Cover",
+    "YuE2AudioToLyrics": "YuE2 Audio to Lyrics",
 }

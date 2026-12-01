@@ -245,7 +245,7 @@ def _fmt_stamp(t: float) -> str:
     return f"[{mm:02d}:{ss:05.2f}]"
 
 
-def upgrade_target_lyrics_to_lrc(user_lyrics: str, target_seconds: float) -> str:
+def upgrade_target_lyrics_to_lrc(user_lyrics: str, target_seconds: float, min_score: float = 0.65) -> str:
     """If `user_lyrics` has no LRC timestamps, look up published LRC and return timed LRC if it cleanly fits."""
     if not (user_lyrics or "").strip():
         return user_lyrics
@@ -262,7 +262,7 @@ def upgrade_target_lyrics_to_lrc(user_lyrics: str, target_seconds: float) -> str
         return user_lyrics
 
     res = lookup_published_lrc(raw_lines)
-    if not res["song"] or not res["lrc"] or res["score"] < 0.65:
+    if not res["song"] or not res["lrc"] or res["score"] < min_score:
         return user_lyrics
 
     lrc = res["lrc"]

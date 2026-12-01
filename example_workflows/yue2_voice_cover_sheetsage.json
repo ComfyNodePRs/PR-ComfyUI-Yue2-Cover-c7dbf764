@@ -1,15 +1,15 @@
 {
   "id": "e10f7c4a-91b2-4e28-8d14-7c92a4018001",
   "revision": 0,
-  "last_node_id": 6,
-  "last_link_id": 6,
+  "last_node_id": 11,
+  "last_link_id": 19,
   "nodes": [
     {
       "id": 1,
       "type": "AudioEncoderLoader",
       "pos": [
-        60,
-        120
+        -100,
+        60
       ],
       "size": [
         340,
@@ -20,6 +20,7 @@
       "mode": 0,
       "inputs": [
         {
+          "localized_name": "audio_encoder_name",
           "name": "audio_encoder_name",
           "type": "COMBO",
           "widget": {
@@ -30,6 +31,7 @@
       ],
       "outputs": [
         {
+          "localized_name": "AUDIO_ENCODER",
           "name": "AUDIO_ENCODER",
           "type": "AUDIO_ENCODER",
           "links": [
@@ -49,8 +51,8 @@
       "id": 2,
       "type": "LoadAudio",
       "pos": [
-        60,
-        260
+        -100,
+        210
       ],
       "size": [
         340,
@@ -59,23 +61,52 @@
       "flags": {},
       "order": 1,
       "mode": 0,
-      "title": "Load Source Song (待翻唱原曲)",
-      "inputs": [],
+      "inputs": [
+        {
+          "localized_name": "audio",
+          "name": "audio",
+          "type": "COMBO",
+          "widget": {
+            "name": "audio"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "audioUI",
+          "name": "audioUI",
+          "type": "AUDIO_UI",
+          "widget": {
+            "name": "audioUI"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "choose file to upload",
+          "name": "upload",
+          "type": "AUDIOUPLOAD",
+          "widget": {
+            "name": "upload"
+          },
+          "link": null
+        }
+      ],
       "outputs": [
         {
+          "localized_name": "AUDIO",
           "name": "AUDIO",
           "type": "AUDIO",
           "links": [
-            2
+            2,
+            15
           ]
         }
       ],
+      "title": "Load Source Song",
       "properties": {
         "Node name for S&R": "LoadAudio"
       },
       "widgets_values": [
         "source_song.mp3",
-        null,
         null
       ]
     },
@@ -83,28 +114,31 @@
       "id": 3,
       "type": "SheetSage2AudioToABC",
       "pos": [
-        450,
-        180
+        320,
+        40
       ],
       "size": [
-        310,
+        320,
         110
       ],
       "flags": {},
-      "order": 2,
+      "order": 4,
       "mode": 0,
       "inputs": [
         {
+          "localized_name": "audio_encoder",
           "name": "audio_encoder",
           "type": "AUDIO_ENCODER",
           "link": 1
         },
         {
+          "localized_name": "audio",
           "name": "audio",
           "type": "AUDIO",
           "link": 2
         },
         {
+          "localized_name": "mode",
           "name": "mode",
           "type": "COMBO",
           "widget": {
@@ -115,10 +149,13 @@
       ],
       "outputs": [
         {
+          "localized_name": "abc",
           "name": "abc",
+          "shape": 6,
           "type": "STRING",
           "links": [
-            3
+            3,
+            16
           ]
         }
       ],
@@ -130,55 +167,278 @@
       ]
     },
     {
-      "id": 4,
-      "type": "LoadAudio",
+      "id": 10,
+      "type": "YuE2AudioToLyrics",
       "pos": [
-        450,
-        350
+        320,
+        210
       ],
       "size": [
-        310,
-        140
+        340,
+        220
       ],
       "flags": {},
-      "order": 3,
+      "order": 5,
       "mode": 0,
-      "title": "Load Singer Timbre (目标音色参考音频)",
-      "inputs": [],
+      "inputs": [
+        {
+          "localized_name": "audio",
+          "name": "audio",
+          "type": "AUDIO",
+          "link": 15
+        },
+        {
+          "localized_name": "abc",
+          "name": "abc",
+          "shape": 7,
+          "type": "STRING",
+          "widget": {
+            "name": "abc"
+          },
+          "link": 16
+        }
+      ],
       "outputs": [
         {
-          "name": "AUDIO",
-          "type": "AUDIO",
+          "localized_name": "lyrics",
+          "name": "lyrics",
+          "type": "STRING",
+          "slot_index": 0,
           "links": [
-            4
+            17,
+            13
           ]
         }
       ],
+      "title": "Source Audio to Lyrics",
+      "properties": {
+        "Node name for S&R": "YuE2AudioToLyrics"
+      },
+      "widgets_values": [
+        "whisper-small",
+        "auto",
+        true,
+        ""
+      ]
+    },
+    {
+      "id": 4,
+      "type": "LoadAudio",
+      "pos": [
+        -100,
+        470
+      ],
+      "size": [
+        340,
+        140
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "audio",
+          "name": "audio",
+          "type": "COMBO",
+          "widget": {
+            "name": "audio"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "audioUI",
+          "name": "audioUI",
+          "type": "AUDIO_UI",
+          "widget": {
+            "name": "audioUI"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "choose file to upload",
+          "name": "upload",
+          "type": "AUDIOUPLOAD",
+          "widget": {
+            "name": "upload"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "AUDIO",
+          "name": "AUDIO",
+          "type": "AUDIO",
+          "links": [
+            4,
+            18
+          ]
+        }
+      ],
+      "title": "Load Singer Timbre",
       "properties": {
         "Node name for S&R": "LoadAudio"
       },
       "widgets_values": [
         "singer_timbre.mp3",
-        null,
         null
+      ]
+    },
+    {
+      "id": 11,
+      "type": "YuE2AudioToLyrics",
+      "pos": [
+        320,
+        470
+      ],
+      "size": [
+        340,
+        220
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "audio",
+          "name": "audio",
+          "type": "AUDIO",
+          "link": 18
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "lyrics",
+          "name": "lyrics",
+          "type": "STRING",
+          "slot_index": 0,
+          "links": [
+            19,
+            14
+          ]
+        }
+      ],
+      "title": "Timbre Audio to Lyrics",
+      "properties": {
+        "Node name for S&R": "YuE2AudioToLyrics"
+      },
+      "widgets_values": [
+        "whisper-small",
+        "auto",
+        true,
+        ""
+      ]
+    },
+    {
+      "id": 7,
+      "type": "CheckpointLoaderSimple",
+      "pos": [
+        320,
+        740
+      ],
+      "size": [
+        340,
+        98
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "ckpt_name",
+          "name": "ckpt_name",
+          "type": "COMBO",
+          "widget": {
+            "name": "ckpt_name"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "MODEL",
+          "name": "MODEL",
+          "type": "MODEL",
+          "slot_index": 0,
+          "links": [
+            10
+          ]
+        },
+        {
+          "localized_name": "CLIP",
+          "name": "CLIP",
+          "type": "CLIP",
+          "slot_index": 1,
+          "links": [
+            11
+          ]
+        },
+        {
+          "localized_name": "VAE",
+          "name": "VAE",
+          "type": "VAE",
+          "slot_index": 2,
+          "links": [
+            12
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "CheckpointLoaderSimple"
+      },
+      "widgets_values": [
+        "yue2_3b_int8_convrot.safetensors"
       ]
     },
     {
       "id": 5,
       "type": "YuE2VoiceCover",
       "pos": [
-        820,
+        760,
         120
       ],
       "size": [
-        440,
-        520
+        460,
+        560
       ],
       "flags": {},
-      "order": 4,
+      "order": 7,
       "mode": 0,
       "inputs": [
         {
+          "localized_name": "model",
+          "name": "model",
+          "type": "MODEL",
+          "link": 10
+        },
+        {
+          "localized_name": "clip",
+          "name": "clip",
+          "type": "CLIP",
+          "link": 11
+        },
+        {
+          "localized_name": "vae",
+          "name": "vae",
+          "type": "VAE",
+          "link": 12
+        },
+        {
+          "localized_name": "timbre",
+          "name": "timbre",
+          "shape": 7,
+          "type": "AUDIO",
+          "link": 4
+        },
+        {
+          "localized_name": "audio_encoder",
+          "name": "audio_encoder",
+          "shape": 7,
+          "type": "AUDIO_ENCODER",
+          "link": 6
+        },
+        {
+          "localized_name": "abc",
           "name": "abc",
           "type": "STRING",
           "widget": {
@@ -187,99 +447,31 @@
           "link": 3
         },
         {
-          "name": "style",
-          "type": "STRING",
-          "widget": {
-            "name": "style"
-          },
-          "link": null
-        },
-        {
+          "localized_name": "lyrics",
           "name": "lyrics",
           "type": "STRING",
           "widget": {
             "name": "lyrics"
           },
-          "link": null
+          "link": 17
         },
         {
-          "name": "timbre",
-          "type": "AUDIO",
-          "link": 4
-        },
-        {
-          "name": "ckpt_name",
-          "type": "COMBO",
-          "widget": {
-            "name": "ckpt_name"
-          },
-          "link": null
-        },
-        {
-          "name": "seed",
-          "type": "INT",
-          "widget": {
-            "name": "seed"
-          },
-          "link": null
-        },
-        {
-          "name": "steps",
-          "type": "INT",
-          "widget": {
-            "name": "steps"
-          },
-          "link": null
-        },
-        {
-          "name": "max_retries",
-          "type": "INT",
-          "widget": {
-            "name": "max_retries"
-          },
-          "link": null
-        },
-        {
+          "localized_name": "timbre_lyrics",
           "name": "timbre_lyrics",
+          "shape": 7,
           "type": "STRING",
           "widget": {
             "name": "timbre_lyrics"
           },
-          "link": null
-        },
-        {
-          "name": "trim_seam",
-          "type": "BOOLEAN",
-          "widget": {
-            "name": "trim_seam"
-          },
-          "link": null
-        },
-        {
-          "name": "model",
-          "type": "MODEL",
-          "link": null
-        },
-        {
-          "name": "clip",
-          "type": "CLIP",
-          "link": null
-        },
-        {
-          "name": "vae",
-          "type": "VAE",
-          "link": null
-        },
-        {
-          "name": "audio_encoder",
-          "type": "AUDIO_ENCODER",
-          "link": 6
+          "link": 19
         }
       ],
       "outputs": [
         {
+          "localized_name": "audio",
           "name": "audio",
           "type": "AUDIO",
+          "slot_index": 0,
           "links": [
             5
           ]
@@ -291,8 +483,7 @@
       "widgets_values": [
         "",
         "Mandarin female vocal, emotional C-pop ballad, acoustic guitar, soft piano, warm studio production",
-        "[Verse]\n后来我总算学会了如何去爱\n可惜你早已远去消失在人海\n后来终于在眼泪中明白\n有些人一旦错过就不再",
-        "yue2_3b_int8_convrot.safetensors",
+        "",
         42,
         "randomize",
         32,
@@ -306,33 +497,45 @@
       "id": 6,
       "type": "SaveAudio",
       "pos": [
-        1310,
-        180
+        1320,
+        100
       ],
       "size": [
         360,
         140
       ],
       "flags": {},
-      "order": 5,
+      "order": 8,
       "mode": 0,
       "inputs": [
         {
+          "localized_name": "audio",
           "name": "audio",
           "type": "AUDIO",
           "link": 5
         },
         {
+          "localized_name": "filename_prefix",
           "name": "filename_prefix",
           "type": "STRING",
           "widget": {
             "name": "filename_prefix"
           },
           "link": null
+        },
+        {
+          "localized_name": "audioUI",
+          "name": "audioUI",
+          "type": "AUDIO_UI",
+          "widget": {
+            "name": "audioUI"
+          },
+          "link": null
         }
       ],
       "outputs": [
         {
+          "localized_name": "audio",
           "name": "audio",
           "type": "AUDIO",
           "links": []
@@ -342,9 +545,80 @@
         "Node name for S&R": "SaveAudio"
       },
       "widgets_values": [
-        "audio/YuE2_VoiceCover",
-        null
+        "audio/YuE2_VoiceCover"
       ]
+    },
+    {
+      "id": 8,
+      "type": "PreviewAny",
+      "pos": [
+        1320,
+        300
+      ],
+      "size": [
+        380,
+        260
+      ],
+      "flags": {},
+      "order": 9,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "source",
+          "name": "source",
+          "type": "*",
+          "link": 13
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "STRING",
+          "name": "STRING",
+          "type": "STRING",
+          "links": null
+        }
+      ],
+      "title": "Preview Source Lyrics",
+      "properties": {
+        "Node name for S&R": "PreviewAny"
+      },
+      "widgets_values": []
+    },
+    {
+      "id": 9,
+      "type": "PreviewAny",
+      "pos": [
+        1320,
+        620
+      ],
+      "size": [
+        380,
+        220
+      ],
+      "flags": {},
+      "order": 10,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "source",
+          "name": "source",
+          "type": "*",
+          "link": 14
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "STRING",
+          "name": "STRING",
+          "type": "STRING",
+          "links": null
+        }
+      ],
+      "title": "Preview Timbre Lyrics",
+      "properties": {
+        "Node name for S&R": "PreviewAny"
+      },
+      "widgets_values": []
     }
   ],
   "links": [
@@ -369,7 +643,7 @@
       3,
       0,
       5,
-      0,
+      5,
       "STRING"
     ],
     [
@@ -393,12 +667,100 @@
       1,
       0,
       5,
-      13,
+      4,
       "AUDIO_ENCODER"
+    ],
+    [
+      10,
+      7,
+      0,
+      5,
+      0,
+      "MODEL"
+    ],
+    [
+      11,
+      7,
+      1,
+      5,
+      1,
+      "CLIP"
+    ],
+    [
+      12,
+      7,
+      2,
+      5,
+      2,
+      "VAE"
+    ],
+    [
+      13,
+      10,
+      0,
+      8,
+      0,
+      "STRING"
+    ],
+    [
+      14,
+      11,
+      0,
+      9,
+      0,
+      "STRING"
+    ],
+    [
+      15,
+      2,
+      0,
+      10,
+      0,
+      "AUDIO"
+    ],
+    [
+      16,
+      3,
+      0,
+      10,
+      1,
+      "STRING"
+    ],
+    [
+      17,
+      10,
+      0,
+      5,
+      6,
+      "STRING"
+    ],
+    [
+      18,
+      4,
+      0,
+      11,
+      0,
+      "AUDIO"
+    ],
+    [
+      19,
+      11,
+      0,
+      5,
+      7,
+      "STRING"
     ]
   ],
   "groups": [],
   "config": {},
-  "extra": {},
+  "extra": {
+    "ds": {
+      "scale": 0.72,
+      "offset": [
+        160,
+        40
+      ]
+    }
+  },
   "version": 0.4
 }

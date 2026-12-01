@@ -19,7 +19,12 @@ import numpy as np
 import soundfile as sf
 import torch
 
-from .lyrics_lookup import NOISE_WORDS, _fmt_stamp, upgrade_target_lyrics_to_lrc
+from .lyrics_lookup import (
+    NOISE_WORDS,
+    _fmt_stamp,
+    correct_ref_lyrics_with_lookup,
+    upgrade_target_lyrics_to_lrc,
+)
 from .lyrics_planner import HAN, UNIT, TargetScoreTimeline
 from .whisper_backend import ZH_PROMPT, load_audio_16k_mono, transcribe_audio_hf
 
@@ -70,7 +75,20 @@ def _segments_of(result: dict, prompt: str = "") -> list[dict]:
                 for w in s.get("words", [])
             ],
         })
-    return out
+    # Drop runs of >=3 consecutive identical short hallucinated segments (e.g. "oh", "walk", "I'm a woman")
+    cleaned: list[dict] = []
+    i = 0
+    while i < len(out):
+        key = re.sub(r"[\s\W_]+", "", out[i]["text"]).lower()
+        j = i + 1
+        while j < len(out) and re.sub(r"[\s\W_]+", "", out[j]["text"]).lower() == key:
+            j += 1
+        if j - i >= 3 and len(key) <= 16:
+            i = j
+            continue
+        cleaned.extend(out[i:j])
+        i = j
+    return cleaned
 
 
 def unheard_spans(segments: list[dict], notes: list[tuple[float, float]]) -> list[list[float]]:
@@ -111,10 +129,14 @@ def _segments_to_lrc(segments: list[dict]) -> str:
     lrc_lines: list[str] = []
     for seg in segments:
         txt = seg["text"].strip()
-        if not txt or any(nw in txt for nw in NOISE_WORDS):
+        if not txt:
             continue
         cjk = len(HAN.findall(txt)) >= 0.5 * max(1, len(UNIT.findall(txt)))
-        parts = [p.strip() for p in re.split(r"[，。,.!?！？]+" if cjk else r"[,.!?！？]+", txt) if UNIT.search(p)]
+        parts = [
+            p.strip()
+            for p in re.split(r"[，。,.!?！？]+" if cjk else r"[,.!?！？]+", txt)
+            if UNIT.search(p) and not any(nw in p for nw in NOISE_WORDS)
+        ]
         if not parts:
             continue
         t0, t1 = float(seg["start"]), float(seg["end"])
@@ -124,28 +146,55 @@ def _segments_to_lrc(segments: list[dict]) -> str:
     return "\n".join(lrc_lines) + ("\n" if lrc_lines else "")
 
 
+def _try_netease_upgrade(heard_lrc: str, target_seconds: float) -> str | None:
+    if not heard_lrc.strip():
+        return None
+    lrc_lines = [ln for ln in heard_lrc.splitlines() if ln.strip()]
+    stamps = [re.match(r"^(\[\d+:\d+(?:\.\d+)?\])", ln) for ln in lrc_lines]
+    plain_lines = [re.sub(r"^\[\d+:\d+(?:\.\d+)?\]", "", ln).strip() for ln in lrc_lines]
+    plain_heard = "\n".join(plain_lines)
+    upgraded = upgrade_target_lyrics_to_lrc(plain_heard, target_seconds=target_seconds, min_score=0.50)
+    if upgraded != plain_heard:
+        return upgraded
+    # Fallback for short clips (e.g. timbre excerpts): fix Whisper typos in-place while keeping timestamps
+    corrected = correct_ref_lyrics_with_lookup(plain_lines)
+    if corrected != plain_lines:
+        rebuilt = [
+            f"{m.group(1) if m else ''}{txt}"
+            for m, txt in zip(stamps, corrected)
+        ]
+        return "\n".join(rebuilt) + "\n"
+    return None
+
+
 def transcribe_source_audio_to_lrc(
     source_audio: dict,
-    target_abc: str,
+    target_abc: str = "",
     checkpoints_dir: str | Path | None = None,
     lyrics_lookup: bool = True,
+    language_hint: str = "",
+    whisper_model: str = "",
 ) -> str:
-    """Transcribe `source_audio` with HuggingFace Whisper (`ComfyUI/models/whisper/`) + unheard-span refill."""
-    timeline = TargetScoreTimeline(target_abc)
-    notes = [
-        (timeline.seconds(n[0]), timeline.seconds(n[0] + n[2]))
-        for n in timeline.vocal.notes
-    ]
-    target_seconds = (
-        timeline.seconds(timeline.bars[-1][0] + timeline.bars[-1][1])
-        if timeline.bars
-        else 30.0
-    )
-
+    """Transcribe `source_audio` with HuggingFace Whisper (`ComfyUI/models/whisper/`) + optional NetEase LRC lookup."""
     waveform = source_audio["waveform"]
     sr = int(source_audio["sample_rate"])
     wav = waveform[0] if waveform.ndim == 3 else waveform
     wav_np = np.ascontiguousarray(wav.detach().float().cpu().numpy().T, dtype=np.float32)
+    audio_seconds = len(wav_np) / max(1, sr)
+
+    notes: list[tuple[float, float]] = []
+    target_seconds = audio_seconds
+    if (target_abc or "").strip():
+        try:
+            timeline = TargetScoreTimeline(target_abc)
+            notes = [
+                (timeline.seconds(n[0]), timeline.seconds(n[0] + n[2]))
+                for n in timeline.vocal.notes
+            ]
+            if timeline.bars:
+                target_seconds = timeline.seconds(timeline.bars[-1][0] + timeline.bars[-1][1])
+        except Exception as exc:
+            logger.warning("Ignoring invalid optional ABC in AudioToLyrics (%s).", exc)
 
     starts = [a for a, _ in notes]
     detect_begin = max(starts, key=lambda s: sum(1 for a in starts if s <= a < s + 30.0)) if starts else 0.0
@@ -156,13 +205,22 @@ def transcribe_source_audio_to_lrc(
 
         lang, raw_segs = transcribe_audio_hf(
             wav_path=wav_path,
-            language_hint="",
+            language_hint=language_hint,
             checkpoints_dir=checkpoints_dir,
             word_timestamps=True,
             detect_window_start=detect_begin,
+            whisper_model=whisper_model,
         )
-        prompt = ZH_PROMPT if lang == "zh" else ""
+        prompt = ZH_PROMPT if lang in ("zh", "yue") else ""
         segments = _segments_of({"segments": raw_segs}, prompt)
+
+        # If NetEase already finds a high-confidence published LRC match from pass 1,
+        # return it directly without spending extra time refilling unheard spans.
+        heard_lrc = _segments_to_lrc(segments)
+        if lyrics_lookup:
+            upgraded = _try_netease_upgrade(heard_lrc, target_seconds)
+            if upgraded is not None:
+                return upgraded
 
         if notes:
             length = len(load_audio_16k_mono(wav_path)) / 16000.0 - 0.05
@@ -175,6 +233,7 @@ def transcribe_source_audio_to_lrc(
                     checkpoints_dir=checkpoints_dir,
                     word_timestamps=True,
                     clip_spans=spans,
+                    whisper_model=whisper_model,
                 )
                 segments = merge_heard(segments, _segments_of({"segments": again_raw}, prompt), spans)
 
@@ -183,9 +242,8 @@ def transcribe_source_audio_to_lrc(
         return ""
 
     if lyrics_lookup:
-        plain_heard = "\n".join(re.sub(r"^\[\d+:\d+(?:\.\d+)?\]", "", ln) for ln in heard_lrc.splitlines())
-        upgraded = upgrade_target_lyrics_to_lrc(plain_heard, target_seconds=target_seconds)
-        if upgraded != plain_heard:
+        upgraded = _try_netease_upgrade(heard_lrc, target_seconds)
+        if upgraded is not None:
             return upgraded
 
     return heard_lrc

@@ -12,9 +12,9 @@
 2. [工作原理](#2-工作原理)
 3. [安装说明](#3-安装说明)
 4. [模型清单与目录结构（默认自动下载至 `checkpoints`）](#4-模型清单与目录结构默认自动下载至-checkpoints)
-5. [节点参数全解：`YuE2 Voice Cover (保持音色翻唱)`](#5-节点参数全解yue2-voice-cover-保持音色翻唱)
+5. [节点参数全解（`YuE2 Voice Cover` & `YuE2 Audio to Lyrics`）](#5-节点参数全解)
 6. [核心知识点与常见问题详解（必读）](#6-核心知识点与常见问题详解必读)
-   - [6.1 `ckpt_name` 下拉选模型与接入 `model` / `clip` / `vae` 的优先级是什么？](#61-ckpt_name-下拉选模型与接入-model--clip--vae-的优先级是什么)
+   - [6.1 模型如何加载？为什么需要前置 `CheckpointLoaderSimple`？](#61-模型如何加载为什么需要前置-checkpointloadersimple)
    - [6.2 `style` 是填原曲的风格，还是填改编后的风格？](#62-style-是填原曲的风格还是填改编后的风格)
    - [6.3 `lyrics` 和 `timbre_lyrics` 分别填什么？有什么区别？必须填吗？](#63-lyrics-和-timbre_lyrics-分别填什么有什么区别必须填吗)
    - [6.4 音色参考音频 `timbre` 怎么挑选？需要人声分离（干声）吗？](#64-音色参考音频-timbre-怎么挑选需要人声分离干声吗)
@@ -82,7 +82,7 @@ git clone https://github.com/ahkimkoo/ComfyUI-Yue2-Cover.git ComfyUI-Yue2-Cover
 pip install -r ComfyUI-Yue2-Cover/requirements.txt
 ```
 
-重启 ComfyUI 后，在节点菜单 `audio/yue2` 分类下（或双击画布搜索 `YuE2 Voice Cover` / `音色翻唱`）即可找到 **`YuE2 Voice Cover (保持音色翻唱)`** 节点。
+重启 ComfyUI 后，在节点菜单 `audio/yue2` 分类下（或双击画布搜索 `YuE2 Voice Cover` / `YuE2 Audio to Lyrics`）即可找到 **`YuE2 Voice Cover`** 与 **`YuE2 Audio to Lyrics`** 两个节点。
 
 ---
 
@@ -95,12 +95,12 @@ pip install -r ComfyUI-Yue2-Cover/requirements.txt
 | 模型文件 | 体积 | 存放路径（相对 `ComfyUI/models/`） | 核心作用 |
 | :--- | :---: | :--- | :--- |
 | **`yue2_3b_int8_convrot.safetensors`**（默认推荐） | `3.96 GB` | `checkpoints/yue2_3b_int8_convrot.safetensors` | **YuE2 3B 主模型（INT8-ConvRot 量化版，内含 AR + NAR + AudioOobleckVAE）**：核心歌声与伴奏合成引擎，显存占用低（~8.5 GB），兼顾速度与音质。 |
-| **`yue2_3b_bf16.safetensors`**（可选高精度） | `7.10 GB` | `checkpoints/yue2_3b_bf16.safetensors` | **YuE2 3B 主模型（BF16 全精度版）**：与上方 INT8 版二选一；显存充裕（`>=16 GB`）时可在节点 `ckpt_name` 中切换使用。 |
+| **`yue2_3b_bf16.safetensors`**（可选高精度） | `7.10 GB` | `checkpoints/yue2_3b_bf16.safetensors` | **YuE2 3B 主模型（BF16 全精度版）**：与上方 INT8 版二选一；显存充裕（`>=16 GB`）时可在上游 `CheckpointLoaderSimple` 中切换使用。 |
 | **`sheetsage2_bf16.safetensors`** | `1.39 GB` | `checkpoints/sheetsage2_bf16.safetensors`（同时建议软链至 `audio_encoders/`） | **SheetSage2 音频扒谱模型**：将**参考歌手音频**（以及官方 `SheetSage2 Audio to ABC` 节点中的**原曲**）转写为精确的双声部 ABC 乐谱、节拍 BPM、和弦与段落结构。 |
 | **`mert_v2_fullsong.safetensors`** | `2.53 GB` | `checkpoints/yue2_cover/mert_v2_fullsong.safetensors` | **MERT-v2-FullSong 音乐声学表征骨干**：提取参考歌手音频的第 20 层（L20）25 Hz 深度声学特征，用于捕捉歌手音色、共振峰、咬字与唱腔。 |
 | **`tokenizer_head_joint_v9.safetensors`** | `171 MB` | `checkpoints/yue2_cover/tokenizer_head_joint_v9.safetensors` | **Joint-v9 真实音频语义编码头**：将 MERT-v2 L20 特征映射为 YuE2 原生 32,768 词表语义 Token，作为强制历史前缀（Forced Prefix）注入 AR 模型。 |
 | **`nar_lora_joint_v9_comfyui.safetensors`** | `108 MB` | `checkpoints/yue2_cover/nar_lora_joint_v9_comfyui.safetensors` | **Joint-v9 配套 NAR 解码器 LoRA（ComfyUI 原生格式）**：与 `tokenizer_head_joint_v9` 成对训练，大幅提升真实歌手音色在流匹配 NAR 声学解码阶段的保真度与清晰度。 |
-| **`whisper-large-v3-turbo/`**（标准 HuggingFace Safetensors 目录） | `1.62 GB` | `whisper/whisper-large-v3-turbo/` | **Whisper 语音识别模型（HuggingFace `transformers` 标准格式，与 ComfyUI 其他 Whisper 节点完全共用）**：用于自动识别参考歌手 `timbre` 歌词、定位完整乐句结尾，以及 `source_audio` 免填歌词自动听歌识词。若 `models/whisper/` 下已有其他版本目录（如 `whisper-large-v3`、`whisper-medium`），会自动按优先级复用，无需重复下载。 |
+| **`whisper-small/`**（标准 HuggingFace Safetensors 目录，可选其他版本） | `967 MB` | `whisper/whisper-small/` | **Whisper 语音识别模型（HuggingFace `transformers` 标准格式，与 ComfyUI 其他 Whisper 节点完全共用）**：专用于独立识词节点 **`YuE2 Audio to Lyrics`**。默认使用 `whisper-small`，也可在节点下拉框中自由选择 `ComfyUI/models/whisper/` 下的 `whisper-medium`、`whisper-large-v3-turbo`、`whisper-base`、`whisper-tiny` 等任意版本。 |
 
 ### 4.2 目录结构
 
@@ -168,68 +168,77 @@ huggingface-cli download openai/whisper-large-v3-turbo \
 
 ---
 
-## 5. 节点参数全解：`YuE2 Voice Cover (保持音色翻唱)`
+## 5. 节点参数全解
 
-### 5.1 三种音色工作模式（根据 `timbre` 接入数量自动切换）
+插件提供两个职责清晰、完全解耦的节点：
+- **`YuE2 Voice Cover`**：纯翻唱/合成主节点（不做歌词识别，不加载 Whisper）。
+- **`YuE2 Audio to Lyrics`**：独立歌词识别与网易云查词节点（输入音频 → 输出 LRC/纯文本歌词，可分别接给主节点的 `lyrics` 或 `timbre_lyrics`）。
 
-| 接入的 `timbre*` 数量 | 自动触发的模式 | 行为说明 |
+---
+
+### 5.1 主节点：`YuE2 Voice Cover`
+
+#### 两种音色工作模式（根据是否接入 `timbre` 自动切换）
+
+| 是否接入 `timbre` | 自动触发的模式 | 行为说明 |
 | :---: | :--- | :--- |
-| **0 段**（全部不连线） | **纯 `style` 自由唱腔模式** | 不使用参考人声克隆、不挂载 v9 NAR LoRA；完全根据 `abc` 乐谱、`lyrics` 歌词与 `style` 风格描述直接生成完整歌曲。 |
-| **1 段**（仅连 `timbre`） | **单参考音色翻唱模式** | 提取该音频的 MERT-v2 L20 + Joint-v9 语义前缀，零样本保持该歌手音色完成翻唱。 |
-| **2–4 段**（连 `timbre` + `timbre_2..4`） | **多片段智能择优翻唱模式** | 自动分析每段参考音频的真实 BPM 与 HPSS 鼓点占比（`drums`），结合目标歌曲 BPM（及可选 `source_audio` 的鼓点密度）智能挑出拉伸最小、伴奏密度最贴合的一段作为参考前缀（移植自 `Ornn8/yue2-cover/features.py`）。 |
+| **不接入** | **纯 `style` 自由唱腔模式** | 不使用参考人声克隆、不挂载 v9 NAR LoRA；完全根据 `abc` 乐谱、`lyrics` 歌词与 `style` 风格描述直接生成完整歌曲。 |
+| **接入 1 段 `timbre`** | **保持音色翻唱模式** | 需同时提供 `timbre_lyrics`（手动粘贴或连接上游 `YuE2 Audio to Lyrics`），提取 MERT-v2 L20 + Joint-v9 语义前缀，零样本保持该歌手音色完成翻唱。 |
 
-### 5.2 必选输入（Required）
+#### 必选输入（Required）
 
 | 参数名 | 类型 | 默认值 | 取值说明与作用 |
 | :--- | :--- | :--- | :--- |
-| **`abc`** | `STRING` | `""` | **目标歌曲的 ABC 乐谱（与 `source_audio` 二选一）**。可直接连接官方 `SheetSage2 Audio to ABC` / `YuE2 Generate ABC` 输出，也可手动粘贴；**若留空且连接了 `source_audio`**，节点会自动调用 SheetSage2 对 `source_audio` 扒谱生成 ABC。 |
-| **`style`** | `STRING` | `Mandarin female vocal, emotional C-pop ballad, ...` | **目标编曲、曲风与人声风格标签**（英文逗号分隔效果最佳）。决定最终伴奏乐器、情绪与制作质感；在 **0 段参考音色模式** 下同时决定歌手音色；在 **有参考音色模式** 下节点会自动将 `female vocals`/`male vocals` 等人声标签前置，避免摇滚曲风词干扰目标性别。 |
-| **`lyrics`** | `STRING` | `""` | **最终要唱出来的目标歌曲歌词**。支持三种格式：① `[Verse]`/`[Chorus]` 分段标签；② LRC `[mm:ss.xx]` 时间轴歌词；③ 普通逐行纯文本。**若连接了 `source_audio` 且此处留空**，插件会自动对原曲执行 Whisper 词级听写（含漏唱段二次重听）并联动 `lyrics_lookup` 获取标准时间轴 LRC！ |
+| **`model`** | `MODEL` | *(连线输入)* | 接入官方 `Load Checkpoint`（YuE2 3B 权重，如 `yue2_3b_int8_convrot.safetensors` 或 `yue2_3b_bf16.safetensors`）的 `MODEL` 输出。 |
+| **`clip`** | `CLIP` | *(连线输入)* | 接入官方 `Load Checkpoint`（YuE2）的 `CLIP` 输出。 |
+| **`vae`** | `VAE` | *(连线输入)* | 接入官方 `Load Checkpoint`（YuE2）的 `VAE` 输出。 |
+| **`abc`** | `STRING` | `""` | **必填：目标歌曲的 ABC 乐谱**。连接官方 `SheetSage2 Audio to ABC`（原曲扒谱翻唱）或 `YuE2 Generate ABC`（AI 作曲）的输出，也可手动粘贴双声部或单声部 ABC 乐谱。 |
+| **`style`** | `STRING` | `Mandarin female vocal, emotional C-pop ballad, ...` | **目标编曲、曲风与人声风格标签**（英文逗号分隔效果最佳）。决定最终伴奏乐器、情绪与制作质感；未接 `timbre` 时同时决定歌手音色。 |
+| **`lyrics`** | `STRING` | `""` | **必填：最终要唱出来的目标歌曲歌词**（不可留空）。支持 `[Verse]`/`[Chorus]` 分段标签、LRC `[mm:ss.xx]` 时间轴歌词或普通逐行纯文本；可直接连接上游 **`YuE2 Audio to Lyrics`** 节点的输出。 |
 
-### 5.3 可选控件参数（Optional Widgets）
+#### 可选参数与端口（Optional）
 
 | 参数名 | 类型 | 默认值 | 取值范围 / 选项 | 详细作用与推荐设置 |
 | :--- | :--- | :---: | :--- | :--- |
-| **`ckpt_name`** | `COMBO` | `yue2_3b_int8_convrot.safetensors` | `checkpoints/` 下的 YuE2 权重（`int8_convrot` / `bf16`） | 当未通过 `model`/`clip`/`vae` 端口连线时自动加载的 YuE2 主模型。`int8_convrot` 显存占用低（推荐 12–16 GB 显卡）；`bf16` 为全精度版（推荐 `>=16 GB` 显卡）。 |
-| **`seed`** | `INT` | `42` | `0` ~ `2^64 - 1` | 随机种子。控制 AR 语义采样与 NAR 声学解码；更换种子可获得不同的演绎细节与伴奏编配。 |
-| **`steps`** | `INT` | `32` | `4` ~ `128`（推荐 `24`–`48`） | NAR 流匹配去噪步数。内部使用二阶 `dpm_2` + `sgm_uniform`，`32` 步等效 `64` 次 ODE 评估（与原版精度一致）；调小可提速，调大可略微提升高频质感。 |
-| **`max_retries`** | `INT` | `3` | `1` ~ `6`（推荐 `3`） | 早停自动重试次数。YuE2 有小概率在参考前缀结束后提前输出结束符，节点会在声学解码前即刻拦截并自动换派生种子重试。 |
-| **`timbre_lyrics`** | `STRING` | `""`（留空） | 任意纯文本歌词 | 仅在**单段 `timbre`** 模式下生效：手动指定参考音频 `timbre` 里唱的歌词以覆盖 Whisper 自动识别。留空即可（自动由 Whisper `large-v3-turbo` 识别 + 缓存；传入 2 段以上参考音频时每段均自动独立识别）。 |
-| **`trim_seam`** | `BOOLEAN` | `True` | `True` / `False` | 切除前导参考音频后，自动检测并切除开头 15 秒内可能残留的静音间隙（`<-60 dB` 且持续 `>=0.4s`）并做 30ms 平滑淡入。建议保持 `True`。 |
-| **`auto_key_match`** | `BOOLEAN` | `True` | `True` / `False` | **跨性别/跨音域自动全谱移调**。当目标曲人声中位音高与参考歌手音域相差 `>=5` 半音时（如女声翻唱男声摇滚），自动同步移调人声、伴奏、和弦与调号，彻底防止低音切男声/高音切女声；同音域翻唱自动保持 `0` 移调。如需强制保留原调可关闭。 |
-| **`lyrics_lookup`** | `BOOLEAN` | `True` | `True` / `False` | **在线歌词查询与纠错开关**（移植自 `Ornn8/yue2-cover/lyrics_step.py`）。开启后通过网易云公开接口自动检索标准带时间轴 LRC：① 纠正参考音色 `timbre` 的 Whisper 错别字；② 将未带时间轴的目标歌词自动升级为带时间轴 LRC 以实现精确分段对齐与中文句尾连音。离线环境、原创词或改词翻唱自动无损回退；需要纯离线运行时可设为 `False`。 |
+| **`seed`** | `INT` | `42` | `0` ~ `2^64 - 1` | 随机种子。控制 AR 语义采样与 NAR 声学解码。 |
+| **`steps`** | `INT` | `32` | `4` ~ `128`（推荐 `24`–`48`） | NAR 流匹配去噪步数（二阶 `dpm_2` + `sgm_uniform`，`32` 步等效 `64` 次 ODE 评估）。 |
+| **`max_retries`** | `INT` | `3` | `1` ~ `6`（推荐 `3`） | 早停自动重试次数。若 YuE2 在参考前缀后提前结束，自动换派生种子重试。 |
+| **`timbre_lyrics`** | `STRING` | `""` | 任意歌词或 LRC | **连接 `timbre` 时必填**：参考音频 `timbre` 中歌手所唱的歌词。支持直接连接上游 **`YuE2 Audio to Lyrics`** 节点的输出（自动去除 LRC 时间戳）。 |
+| **`trim_seam`** | `BOOLEAN` | `True` | `True` / `False` | 切除前导参考音频后，自动检测并切除开头 15 秒内可能残留的静音间隙（`<-60 dB` 且持续 `>=0.4s`）并做 30ms 平滑淡入。 |
+| **`auto_key_match`** | `BOOLEAN` | `True` | `True` / `False` | **跨性别/跨音域自动全谱移调**。当目标曲人声中位音高与参考歌手音域相差 `>=5` 半音时自动同步移调，防止低音切男声/高音切女声。 |
+| **`timbre`** | `AUDIO` | *(未连接)* | 单段参考音色 | 可选：目标歌手音色参考音频（推荐 15–35s 清晰人声）。不连接时自动进入纯 `style` 模式。 |
+| **`audio_encoder`** | `AUDIO_ENCODER` | *(未连接)* | SheetSage2 编码器 | 可选：接入官方 `Load Audio Encoder (sheetsage2)` 输出以复用显存实例。 |
 
-### 5.4 可选音频与模型共享端口（Optional Inputs）
-
-| 参数名 | 类型 | 默认状态 | 详细作用与推荐用法 |
-| :--- | :--- | :---: | :--- |
-| **`timbre`** | `AUDIO` | *(未连接)* | **第 1 段目标歌手音色参考音频**（推荐 15–35s 清晰人声演唱片段）。所有 `timbre*` 均不连接时自动进入**纯 `style` 模式**。 |
-| **`timbre_2` ~ `timbre_4`** | `AUDIO` | *(未连接)* | **第 2–4 段同歌手参考音色音频**（例如该歌手的慢歌、摇滚、清唱等不同风格片段）。接入 2 段及以上时，自动按 BPM 拉伸率与鼓点占比（`drums`）智能选出最匹配目标曲的一段。 |
-| **`source_audio`** | `AUDIO` | *(未连接)* | **原曲音频（可选）**。接入后解锁两项能力：① 当 `lyrics` 留空时，自动运行原曲 Whisper 词级转录 + 漏唱段二次重听（`asr_step`）并联动 `lyrics_lookup` 生成完整带时间轴歌词，实现**免填歌词全自动翻唱**；② 当接入 2+ 段 `timbre` 时，自动计算原曲鼓点占比以精准匹配最合适的参考片段。 |
-| **`model` / `clip` / `vae`** | `MODEL` / `CLIP` / `VAE` | *(未连接)* | 可选：接入官方 `Load Checkpoint (YuE2)` 的对应输出以共享显存权重，优先级高于 `ckpt_name`。 |
-| **`audio_encoder`** | `AUDIO_ENCODER` | *(未连接)* | 可选：接入官方 `Load Audio Encoder (sheetsage2)` 输出以复用同一个 SheetSage2 显存实例。 |
-
-### 5.5 输出（Output）
+#### 输出（Outputs）
 
 | 输出名 | 类型 | 说明 |
 | :--- | :--- | :--- |
-| **`audio`** | `AUDIO` | 合成后的完整歌曲（`48000 Hz` 双声道立体声），可直接连接 `SaveAudio`、`PreviewAudio` 或 `SaveAudioAdvanced`。 |
+| **`audio`** | `AUDIO` | 合成后的完整歌曲（`48000 Hz` 双声道立体声）。 |
+
+---
+
+### 5.2 独立识词节点：`YuE2 Audio to Lyrics`
+
+| 参数名 | 必填/可选 | 类型 | 默认值 | 详细作用与推荐设置 |
+| :--- | :---: | :--- | :---: | :--- |
+| **`audio`** | 必填 | `AUDIO` | *(连线输入)* | 待识别歌词的音频（原曲完整混音、干声或 `timbre` 参考歌手片段均可）。内部自动对送给 Whisper 的临时副本做 **110Hz 高通 + 软 HPSS 去鼓点人声增强**。 |
+| **`whisper_model`** | 可选 | `COMBO` | `whisper-small` | 自动扫描 `ComfyUI/models/whisper/` 下所有本地 HuggingFace Whisper 目录，默认 `whisper-small`；也可切换 `whisper-medium`、`whisper-large-v3-turbo`、`whisper-base`、`whisper-tiny` 等。 |
+| **`asr_language`** | 可选 | `COMBO` | `auto` | 识别语种：`auto`、`zh`、`en`、`ja`、`ko`、`yue`。`auto` 对音频多窗口概率加权检测，遇到重伴奏也可直接手动指定语种。 |
+| **`lyrics_lookup`** | 可选 | `BOOLEAN` | `True` | **网易云在线歌词查询与纠错开关**。开启后自动检索标准带时间轴 LRC（整首或片段匹配）并纠正 Whisper 错别字；离线或原创词自动无损回退。 |
+| **`abc`** | 可选 | `STRING` | `""` | 可选接入 `SheetSage2 Audio to ABC` 输出；若未命中在线歌词，自动基于乐谱人声音符对漏唱段做二次重听补全。 |
+
+- **输出**：`lyrics`（`STRING`）——可直接接入 `YuE2VoiceCover` 的 `lyrics`（原曲歌词）或 `timbre_lyrics`（参考歌手歌词），也可先接入文本节点查看/手动微调后再传给主节点。
 
 ---
 
 ## 6. 核心知识点与常见问题详解（必读）
 
-### 6.1 `ckpt_name` 下拉选模型与接入 `model` / `clip` / `vae` 的优先级是什么？
+### 6.1 模型如何加载？为什么需要前置 `CheckpointLoaderSimple`？
 
-**外部连线输入（`model`、`clip`、`vae`）的优先级高于节点面板上的 `ckpt_name` 下拉框**：
-
-1. **三者全部连线时（推荐在“文生歌”工作流中使用）**：
-   - 当画布上已经有官方 `CheckpointLoaderSimple`（例如为了给上游 `YuE2 Generate ABC` 提供 `CLIP`）时，把它的 `MODEL`、`CLIP`、`VAE` 一并连给本节点，本节点会**直接复用已加载的模型实例，完全忽略 `ckpt_name`**，避免同一份 YuE2 模型在显存/内存中加载两次。
-2. **三者全不连线时（推荐在“原曲扒谱翻唱”工作流中使用）**：
-   - 画布上无需额外放置 `CheckpointLoaderSimple`，节点会自动读取 `ckpt_name` 指定的模型（本地不存在时自动下载到 `ComfyUI/models/checkpoints`）并在内部完成缓存管理，连线更简洁。
-3. **只连其中一部分时（混合使用）**：
-   - **已连线的端口优先使用连线输入，未连线的端口自动用 `ckpt_name` 补齐**。例如你可以不连 `model` 和 `clip`（使用 `ckpt_name`），但单独在 `vae` 端口接入自定义的融合版 YuE2 VAE（如 `YuE2-Vae-merge-0.666`）。
-   - 同理，`audio_encoder` 端口若接入了画布上的 `sheetsage2_bf16.safetensors` 加载器，也会优先复用连线实例，不重复加载。
+本节点不再内置 `ckpt_name` 下拉框，统一要求从上游官方 **`CheckpointLoaderSimple`** 连入 `model`、`clip`、`vae`：
+- 与画布上的 `YuE2 Generate ABC` 等官方节点天然共享同一份 YuE2 显存实例，不会重复加载模型；
+- 你也可以自由替换任意自定义 VAE（如 `YuE2-Vae-merge-0.666`）或量化权重（`yue2_3b_int8_convrot.safetensors` / `yue2_3b_bf16.safetensors`）；
+- 同理，`audio_encoder` 端口若接入画布上的 `sheetsage2_bf16.safetensors` 加载器，也会直接复用同一实例。
 
 ---
 

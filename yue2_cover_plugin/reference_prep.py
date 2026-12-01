@@ -25,18 +25,13 @@ import torch
 
 from .abc_tools import AbcError, beat_tempo, one_section, parse_abc, strip_chords
 from .compose_score import compose
-from .downloader import ensure_model, get_checkpoints_dir, get_whisper_cache_dir
-from .lyrics_planner import HAN, UNIT
+from .downloader import ensure_model, get_checkpoints_dir
 
 logger = logging.getLogger("ComfyUI-Yue2-Cover")
 
 MAX_STRETCH = 1.18
 PREP_VERSION = 4
 READINGS = (("half-time", 2), ("double-time", 0.5))
-NOISE_WORDS = (
-    "作词", "作曲", "编曲", "混音", "母带", "字幕", "独播", "剧场",
-    "词曲", "订阅", "点赞", "转发", "打赏", "Amara",
-)
 
 _CACHED_SHEETSAGE = {"path": None, "encoder": None}
 
@@ -166,75 +161,33 @@ def _ensure_vocal_notes_in_ref_abc(raw_abc: str) -> tuple[str, bool]:
     return swapped, True
 
 
-def _transcribe_ref_lyrics_whisper(
-    wav_path: Path,
-    checkpoints_dir: str | Path | None = None,
-    language_hint: str = "",
-) -> tuple[list[str], list[tuple[float, float, list[str]]]]:
-    """Auto-transcribe the reference clip's sung words using HuggingFace Whisper in `ComfyUI/models/whisper/`.
-
-    Returns `(flat_lines, timed_segments)` where each segment is `(start, end, lines)`.
-    """
-    from .whisper_backend import ZH_PROMPT, transcribe_audio_hf
-
-    try:
-        lang, raw_segments = transcribe_audio_hf(
-            wav_path=wav_path,
-            language_hint=language_hint,
-            checkpoints_dir=checkpoints_dir,
-            word_timestamps=False,
-        )
-    except Exception as exc:
-        logger.warning("HuggingFace Whisper transcription failed (%s); falling back to placeholder.", exc)
-        return ["la la la"], []
-
-    prompt = ZH_PROMPT if lang == "zh" else None
-    timed_segments: list[tuple[float, float, list[str]]] = []
-    lines: list[str] = []
-    for seg in raw_segments:
-        txt = seg.get("text", "").strip()
-        if not txt or any(nw in txt for nw in NOISE_WORDS):
-            continue
-        if prompt and sum(c in prompt for c in txt) >= 0.8 * max(1, len(txt)):
-            continue
-        seg_lines: list[str] = []
-        for part in re.split(r"[，。,.!?！？]+", txt):
-            part = part.strip()
-            if UNIT.search(part):
-                seg_lines.append(part)
-        if seg_lines:
-            timed_segments.append((float(seg.get("start", 0.0)), float(seg.get("end", 0.0)), seg_lines))
-            lines.extend(seg_lines)
-
-    if lines and sum(len(HAN.findall(ln)) for ln in lines) >= 0.5 * sum(len(UNIT.findall(ln)) for ln in lines):
-        lines = [ln for ln in lines if HAN.search(ln)]
-        timed_segments = [
-            (s, e, [ln for ln in sl if HAN.search(ln)])
-            for s, e, sl in timed_segments
-            if any(HAN.search(ln) for ln in sl)
-        ]
-
-    return (lines if lines else ["la la la"]), timed_segments
-
-
 def analyze_timbre_reference(
     timbre: dict,
-    timbre_lyrics: str = "",
+    timbre_lyrics: str,
     audio_encoder=None,
     checkpoints_dir: str | Path | None = None,
     max_prompt_seconds: float = 30.0,
-    language_hint: str = "",
-    lyrics_lookup: bool = True,
 ) -> dict:
-    """Analyze singer `timbre` AUDIO into `{wav_48k, score_abc, true_bpm, first_note_seconds, first_note_quarter, seconds, lyrics}`."""
+    """Analyze singer `timbre` AUDIO into `{wav_path, score_abc, true_bpm, first_note_seconds, first_note_quarter, seconds, lyrics}`."""
     import comfy.audio
     import comfy.model_management
     from comfy.audio_encoders.sheetsage2_abc import events_to_abc
 
+    user_ref_lines = []
+    for raw_ln in (timbre_lyrics or "").splitlines():
+        stripped = re.sub(r"^\s*(?:\[\d{1,3}:\d{1,2}(?:\.\d{1,3})?\]\s*)+", "", raw_ln).strip()
+        if stripped and not stripped.startswith("["):
+            user_ref_lines.append(stripped)
+
+    if not user_ref_lines:
+        raise ValueError(
+            "Timbre reference audio requires `timbre_lyrics`. "
+            "Paste the singer's lyrics or connect `YuE2 Audio to Lyrics` to `timbre_lyrics`."
+        )
+
     wav_np, sr = _audio_dict_to_np(timbre)
     if len(wav_np) < sr:
         raise ValueError("Timbre reference audio must be at least 1 second long.")
-    was_truncated = (len(wav_np) / sr) > max_prompt_seconds
     wav_cropped = _crop_best_vocal_window(wav_np, sr, max_seconds=max_prompt_seconds)
 
     # Resample to canonical 48 kHz stereo for deterministic hashing & alignment
@@ -254,70 +207,22 @@ def analyze_timbre_reference(
     score_file = cache_dir / "ref_score.abc"
     wav_file = cache_dir / "ref_48k.flac"
 
-    user_ref_lines = [
-        ln.strip()
-        for ln in (timbre_lyrics or "").splitlines()
-        if ln.strip() and not ln.strip().startswith("[")
-    ]
-
     if meta_file.exists() and score_file.exists() and wav_file.exists():
         meta = json.loads(meta_file.read_text(encoding="utf-8"))
-        if meta.get("prep_version") == PREP_VERSION and (
-            user_ref_lines or meta.get("lyrics_lookup") == bool(lyrics_lookup)
-        ):
-            if "drums" not in meta:
-                from .audio_features import measure_audio_features
-                w_cached, sr_cached = sf.read(str(wav_file), dtype="float32", always_2d=True)
-                meta["drums"] = measure_audio_features(w_cached, sr_cached)["drums"]
-                meta_file.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        if meta.get("prep_version") == PREP_VERSION:
             score_text = score_file.read_text(encoding="utf-8")
-            lyrics = user_ref_lines if user_ref_lines else meta.get("lyrics") or ["la la la"]
             return {
                 **meta,
                 "score_abc": score_text,
                 "wav_path": wav_file,
-                "lyrics": lyrics,
+                "lyrics": user_ref_lines,
                 "audio_hash": audio_hash,
             }
 
     cache_dir.mkdir(parents=True, exist_ok=True)
     sf.write(str(wav_file), wav_48k, 48000, format="FLAC")
 
-    # 1. Transcribe reference lyrics FIRST so if the clip was hard-cropped mid-word,
-    # we can snap the end cleanly back to the last complete sung phrase boundary!
-    if user_ref_lines:
-        auto_lyrics = user_ref_lines
-    else:
-        auto_lyrics, timed_segs = _transcribe_ref_lyrics_whisper(
-            wav_file, checkpoints_dir=checkpoints_dir, language_hint=language_hint
-        )
-        if was_truncated and len(timed_segs) >= 2:
-            last_end = timed_segs[-1][1]
-            # If the last Whisper segment was cut off right at the crop boundary, drop it and end at the previous phrase
-            if last_end >= duration_sec - 0.6:
-                prev_end = timed_segs[-2][1]
-                if prev_end >= 12.0:
-                    clean_sec = min(duration_sec, prev_end + 0.15)
-                    clean_samples = int(round(clean_sec * 48000))
-                    wav_48k = np.ascontiguousarray(wav_48k[:clean_samples].copy(), dtype=np.float32)
-                    fade = min(len(wav_48k), int(0.05 * 48000))
-                    if fade > 1:
-                        wav_48k[-fade:] *= np.linspace(1.0, 0.0, fade, dtype=np.float32)[:, None]
-                    duration_sec = len(wav_48k) / 48000.0
-                    wav_48k_t = torch.from_numpy(wav_48k.T)[None]
-                    sf.write(str(wav_file), wav_48k, 48000, format="FLAC")
-                    kept_lines = [ln for _, _, sl in timed_segs[:-1] for ln in sl]
-                    if kept_lines:
-                        auto_lyrics = kept_lines
-                    logger.info(
-                        "Snapped truncated timbre clip to clean phrase boundary %.2fs (dropped cut-off tail).",
-                        duration_sec,
-                    )
-        if lyrics_lookup and auto_lyrics:
-            from .lyrics_lookup import correct_ref_lyrics_with_lookup
-            auto_lyrics = correct_ref_lyrics_with_lookup(auto_lyrics)
-
-    # 2. Transcribe final clean reference audio with ComfyUI's native SheetSage2
+    # Transcribe reference audio melody/beats with ComfyUI's native SheetSage2
     sheetsage = _get_sheetsage_encoder(audio_encoder=audio_encoder, checkpoints_dir=checkpoints_dir)
     mono_24k = comfy.audio.resample(wav_48k_t.float().mean(dim=1), 48000, 24000)  # [1, N_24k]
     comfy.model_management.load_model_gpu(sheetsage.patcher)
@@ -351,12 +256,9 @@ def analyze_timbre_reference(
 
     vocal_pitches = [nt[1] for nt in parsed.voices["Vocal"].notes]
     vocal_midi_median = float(np.median(vocal_pitches)) if vocal_pitches else 72.0
-    from .audio_features import measure_audio_features
-    mix_feats = measure_audio_features(wav_48k, 48000)
 
     meta = {
         "prep_version": PREP_VERSION,
-        "lyrics_lookup": bool(lyrics_lookup),
         "score_bpm": parsed.bpm,
         "true_bpm": true_bpm,
         "first_note_seconds": round(first_note_sec, 4),
@@ -364,8 +266,6 @@ def analyze_timbre_reference(
         "seconds": round(duration_sec, 3),
         "score_quarters": str(Fraction(parsed.voices["Vocal"].time)),
         "vocal_midi_median": round(vocal_midi_median, 1),
-        "drums": mix_feats["drums"],
-        "lyrics": auto_lyrics,
     }
     score_file.write_text(ref_abc, encoding="utf-8")
     meta_file.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -374,7 +274,7 @@ def analyze_timbre_reference(
         **meta,
         "score_abc": ref_abc,
         "wav_path": wav_file,
-        "lyrics": auto_lyrics,
+        "lyrics": user_ref_lines,
         "audio_hash": audio_hash,
     }
 

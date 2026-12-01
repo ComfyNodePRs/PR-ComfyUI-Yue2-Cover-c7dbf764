@@ -1,8 +1,8 @@
 {
   "id": "e10f7c4a-91b2-4e28-8d14-7c92a4018002",
   "revision": 0,
-  "last_node_id": 5,
-  "last_link_id": 7,
+  "last_node_id": 6,
+  "last_link_id": 9,
   "nodes": [
     {
       "id": 1,
@@ -200,14 +200,15 @@
       "flags": {},
       "order": 2,
       "mode": 0,
-      "title": "Load Singer Timbre (目标音色参考音频)",
+      "title": "Load Singer Timbre",
       "inputs": [],
       "outputs": [
         {
           "name": "AUDIO",
           "type": "AUDIO",
           "links": [
-            3
+            3,
+            8
           ]
         }
       ],
@@ -232,86 +233,9 @@
         540
       ],
       "flags": {},
-      "order": 3,
+      "order": 4,
       "mode": 0,
       "inputs": [
-        {
-          "name": "abc",
-          "type": "STRING",
-          "widget": {
-            "name": "abc"
-          },
-          "link": 2
-        },
-        {
-          "name": "style",
-          "type": "STRING",
-          "widget": {
-            "name": "style"
-          },
-          "link": null
-        },
-        {
-          "name": "lyrics",
-          "type": "STRING",
-          "widget": {
-            "name": "lyrics"
-          },
-          "link": null
-        },
-        {
-          "name": "timbre",
-          "type": "AUDIO",
-          "link": 3
-        },
-        {
-          "name": "ckpt_name",
-          "type": "COMBO",
-          "widget": {
-            "name": "ckpt_name"
-          },
-          "link": null
-        },
-        {
-          "name": "seed",
-          "type": "INT",
-          "widget": {
-            "name": "seed"
-          },
-          "link": null
-        },
-        {
-          "name": "steps",
-          "type": "INT",
-          "widget": {
-            "name": "steps"
-          },
-          "link": null
-        },
-        {
-          "name": "max_retries",
-          "type": "INT",
-          "widget": {
-            "name": "max_retries"
-          },
-          "link": null
-        },
-        {
-          "name": "timbre_lyrics",
-          "type": "STRING",
-          "widget": {
-            "name": "timbre_lyrics"
-          },
-          "link": null
-        },
-        {
-          "name": "trim_seam",
-          "type": "BOOLEAN",
-          "widget": {
-            "name": "trim_seam"
-          },
-          "link": null
-        },
         {
           "name": "model",
           "type": "MODEL",
@@ -328,9 +252,29 @@
           "link": 6
         },
         {
+          "name": "abc",
+          "type": "STRING",
+          "link": 2
+        },
+        {
+          "name": "timbre",
+          "type": "AUDIO",
+          "link": 3
+        },
+        {
           "name": "audio_encoder",
           "type": "AUDIO_ENCODER",
           "link": null
+        },
+        {
+          "localized_name": "timbre_lyrics",
+          "name": "timbre_lyrics",
+          "shape": 7,
+          "type": "STRING",
+          "widget": {
+            "name": "timbre_lyrics"
+          },
+          "link": 9
         }
       ],
       "outputs": [
@@ -339,7 +283,8 @@
           "type": "AUDIO",
           "links": [
             7
-          ]
+          ],
+          "slot_index": 0
         }
       ],
       "properties": {
@@ -349,7 +294,6 @@
         "",
         "Mandarin female vocal, contemporary pop ballad, 92 BPM, piano, acoustic guitar, warm bass",
         "[Verse]\n清晨阳光照进窗台\n城市慢慢醒过来\n\n[Chorus]\n与我奔向那片星海\n把昨日留在云外",
-        "yue2_3b_int8_convrot.safetensors",
         42,
         "randomize",
         32,
@@ -371,7 +315,7 @@
         140
       ],
       "flags": {},
-      "order": 4,
+      "order": 5,
       "mode": 0,
       "inputs": [
         {
@@ -402,6 +346,50 @@
         "audio/YuE2_Text2Music_VoiceCover",
         null
       ]
+    },
+    {
+      "id": 6,
+      "type": "YuE2AudioToLyrics",
+      "pos": [
+        460,
+        720
+      ],
+      "size": [
+        380,
+        200
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "title": "Timbre Audio to Lyrics",
+      "inputs": [
+        {
+          "localized_name": "audio",
+          "name": "audio",
+          "type": "AUDIO",
+          "link": 8
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "lyrics",
+          "name": "lyrics",
+          "type": "STRING",
+          "slot_index": 0,
+          "links": [
+            9
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "YuE2AudioToLyrics"
+      },
+      "widgets_values": [
+        "whisper-small",
+        "auto",
+        true,
+        ""
+      ]
     }
   ],
   "links": [
@@ -418,7 +406,7 @@
       2,
       0,
       4,
-      0,
+      3,
       "STRING"
     ],
     [
@@ -426,7 +414,7 @@
       3,
       0,
       4,
-      3,
+      4,
       "AUDIO"
     ],
     [
@@ -434,7 +422,7 @@
       1,
       0,
       4,
-      10,
+      0,
       "MODEL"
     ],
     [
@@ -442,7 +430,7 @@
       1,
       1,
       4,
-      11,
+      1,
       "CLIP"
     ],
     [
@@ -450,7 +438,7 @@
       1,
       2,
       4,
-      12,
+      2,
       "VAE"
     ],
     [
@@ -460,6 +448,22 @@
       5,
       0,
       "AUDIO"
+    ],
+    [
+      8,
+      3,
+      0,
+      6,
+      0,
+      "AUDIO"
+    ],
+    [
+      9,
+      6,
+      0,
+      4,
+      6,
+      "STRING"
     ]
   ],
   "groups": [],

@@ -23,7 +23,7 @@ from yue2_cover_plugin.abc_tools import (
 from yue2_cover_plugin.compose_score import compose
 from yue2_cover_plugin.generator import cut_prefix_and_trim_seam, seam_start
 from yue2_cover_plugin.lyrics_planner import build_composite_lyrics_and_ties
-from yue2_cover_plugin.nodes import NODE_CLASS_MAPPINGS, YuE2VoiceCover
+from yue2_cover_plugin.nodes import NODE_CLASS_MAPPINGS, YuE2AudioToLyrics, YuE2VoiceCover
 
 
 REF_ABC = """X:1
@@ -69,11 +69,35 @@ Z2|
 
 def test_node_schema_matches_requirements():
     assert "YuE2VoiceCover" in NODE_CLASS_MAPPINGS
-    schema = YuE2VoiceCover.INPUT_TYPES()
-    assert list(schema["required"].keys()) == ["abc", "style", "lyrics"]
-    for opt in ("timbre", "timbre_2", "timbre_3", "timbre_4", "source_audio", "auto_key_match", "lyrics_lookup"):
-        assert opt in schema["optional"]
+    assert "YuE2AudioToLyrics" in NODE_CLASS_MAPPINGS
+
+    cover_schema = YuE2VoiceCover.INPUT_TYPES()
+    assert list(cover_schema["required"].keys()) == ["model", "clip", "vae", "abc", "style", "lyrics"]
+    assert list(cover_schema["optional"].keys()) == [
+        "seed",
+        "steps",
+        "max_retries",
+        "timbre_lyrics",
+        "trim_seam",
+        "auto_key_match",
+        "timbre",
+        "audio_encoder",
+    ]
+    for removed in ("ckpt_name", "timbre_2", "timbre_3", "timbre_4", "source_audio", "lyrics_lookup", "asr_language", "whisper_model"):
+        assert removed not in cover_schema["optional"]
     assert YuE2VoiceCover.RETURN_TYPES == ("AUDIO",)
+    assert YuE2VoiceCover.RETURN_NAMES == ("audio",)
+
+    asr_schema = YuE2AudioToLyrics.INPUT_TYPES()
+    assert list(asr_schema["required"].keys()) == ["audio"]
+    assert list(asr_schema["optional"].keys()) == ["whisper_model", "asr_language", "lyrics_lookup", "abc"]
+    assert "style_hint" not in asr_schema["optional"]
+    assert asr_schema["optional"]["asr_language"][0] == ["auto", "zh", "en", "ja", "ko", "yue"]
+    assert asr_schema["optional"]["whisper_model"][1]["default"] == "whisper-small"
+    assert "whisper-small" in asr_schema["optional"]["whisper_model"][0]
+    assert "whisper-medium" in asr_schema["optional"]["whisper_model"][0]
+    assert YuE2AudioToLyrics.RETURN_TYPES == ("STRING",)
+    assert YuE2AudioToLyrics.RETURN_NAMES == ("lyrics",)
 
 
 def test_sanitize_target_abc_handles_missing_section_and_single_voice():
@@ -232,7 +256,7 @@ def test_lyrics_lookup_schema_and_offline_helpers():
         parse_netease_lrc,
     )
 
-    spec = YuE2VoiceCover.INPUT_TYPES()
+    spec = YuE2AudioToLyrics.INPUT_TYPES()
     assert "lyrics_lookup" in spec["optional"]
     assert spec["optional"]["lyrics_lookup"][0] == "BOOLEAN"
     assert spec["optional"]["lyrics_lookup"][1]["default"] is True
@@ -336,10 +360,37 @@ def test_hf_whisper_dir_discovery_priority(tmp_path):
     chosen = resolve_hf_whisper_dir(checkpoints_dir=ckpt_dir, auto_download=False)
     assert chosen.name == "whisper-large-v3"
 
-    # Preferred whisper-large-v3-turbo takes top priority when present
-    turbo = whisper_dir / "whisper-large-v3-turbo"
-    turbo.mkdir(parents=True)
-    (turbo / "config.json").write_text("{}", encoding="utf-8")
-    (turbo / "model.safetensors").write_bytes(b"0")
+    # Preferred whisper-small takes top priority when present
+    sm = whisper_dir / "whisper-small"
+    sm.mkdir(parents=True)
+    (sm / "config.json").write_text("{}", encoding="utf-8")
+    (sm / "model.safetensors").write_bytes(b"0")
     chosen2 = resolve_hf_whisper_dir(checkpoints_dir=ckpt_dir, auto_download=False)
-    assert chosen2.name == "whisper-large-v3-turbo"
+    assert chosen2.name == "whisper-small"
+
+    # Explicit model_name overrides priority
+    chosen3 = resolve_hf_whisper_dir(checkpoints_dir=ckpt_dir, auto_download=False, model_name="whisper-base")
+    assert chosen3.name == "whisper-base"
+
+
+def test_enhance_vocals_for_asr_suppresses_percussion_and_preserves_length():
+    from yue2_cover_plugin.whisper_backend import enhance_vocals_for_asr
+
+    sr = 16000
+    t = np.linspace(0.0, 2.0, 2 * sr, endpoint=False, dtype=np.float32)
+    # Harmonic vocal-range tone (440 Hz) + strong percussive impulses
+    harmonic = 0.25 * np.sin(2.0 * np.pi * 440.0 * t).astype(np.float32)
+    rng = np.random.default_rng(0)
+    drums = np.zeros_like(harmonic)
+    for hit in range(0, len(drums) - 640, sr // 4):
+        env = np.exp(-np.linspace(0.0, 6.0, 640, dtype=np.float32))
+        drums[hit : hit + 640] = 0.6 * rng.standard_normal(640).astype(np.float32) * env
+    mixed = harmonic + drums
+
+    out, perc_ratio = enhance_vocals_for_asr(mixed, sr=sr)
+    assert out.shape == mixed.shape
+    assert perc_ratio > 0.08
+    # Pure harmonic bypasses HPSS subtraction cleanly
+    out_dry, dry_perc = enhance_vocals_for_asr(harmonic, sr=sr)
+    assert out_dry.shape == harmonic.shape
+    assert dry_perc < 0.08
