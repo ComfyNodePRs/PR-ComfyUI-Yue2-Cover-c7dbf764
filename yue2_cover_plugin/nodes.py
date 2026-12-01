@@ -32,7 +32,12 @@ from .lyrics_planner import (
     format_style,
 )
 from .realaudio_encoder import encode_audio_to_semantic_tokens, validate_codes
-from .reference_prep import _audio_dict_to_np, analyze_timbre_reference, build_reference_composite_plan
+from .reference_prep import (
+    _audio_dict_to_np,
+    _get_sheetsage_encoder,
+    analyze_timbre_reference,
+    build_reference_composite_plan,
+)
 from .source_asr import transcribe_source_audio_to_lrc
 
 logger = logging.getLogger("ComfyUI-Yue2-Cover")
@@ -74,7 +79,7 @@ class YuE2VoiceCover:
                     {
                         "multiline": True,
                         "default": "",
-                        "tooltip": "ABC notation score. Connect output `abc` from official `SheetSage2 Audio to ABC` or `YuE2 Generate ABC` node.",
+                        "tooltip": "ABC notation score (from `SheetSage2 Audio to ABC` or `YuE2 Generate ABC`). Can be left empty if `source_audio` is connected—the node will auto-transcribe `source_audio` with SheetSage2.",
                     },
                 ),
                 "style": (
@@ -255,8 +260,30 @@ class YuE2VoiceCover:
 
         checkpoints_dir = get_checkpoints_dir()
 
-        # 1. Validate & normalize incoming ABC score (supports both `full` with chords and `melody` without chords)
-        clean_target_abc = sanitize_target_abc(abc)
+        # 1. Resolve target ABC: use `abc` if provided, else auto-transcribe `source_audio` via SheetSage2
+        raw_abc = (abc or "").strip()
+        if not raw_abc:
+            if source_audio is None:
+                raise ValueError(
+                    "Empty ABC score input: provide `abc` or connect `source_audio` (at least one is required)."
+                )
+            import comfy.audio
+            from comfy.audio_encoders.sheetsage2_abc import events_to_abc
+
+            logger.info("`abc` is empty; auto-transcribing `source_audio` with SheetSage2 ...")
+            src_wf = source_audio["waveform"]
+            src_sr = int(source_audio["sample_rate"])
+            if src_wf.ndim == 2:
+                src_wf = src_wf[None]
+            mono_24k = comfy.audio.resample(src_wf.float().mean(dim=1), src_sr, 24000)
+            sheetsage = _get_sheetsage_encoder(audio_encoder=audio_encoder, checkpoints_dir=checkpoints_dir)
+            comfy.model_management.load_model_gpu(sheetsage.patcher)
+            with torch.inference_mode():
+                events = sheetsage.model.transcribe(mono_24k.to(sheetsage.load_device))
+            raw_abc = events_to_abc(events, mono_24k.shape[-1] / 24000.0, melody_only=False)
+
+        # Validate & normalize incoming ABC score (supports both `full` with chords and `melody` without chords)
+        clean_target_abc = sanitize_target_abc(raw_abc)
         target_score = parse_abc(clean_target_abc)
         has_chords = len(target_score.voices["Vocal"].chords) > 0
         cot_mode = "full" if has_chords else "melody"

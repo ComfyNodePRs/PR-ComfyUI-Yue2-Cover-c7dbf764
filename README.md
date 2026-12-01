@@ -182,7 +182,7 @@ huggingface-cli download openai/whisper-large-v3-turbo \
 
 | 参数名 | 类型 | 默认值 | 取值说明与作用 |
 | :--- | :--- | :--- | :--- |
-| **`abc`** | `STRING` | `""` | **目标歌曲的 ABC 乐谱**。直接连接官方 `SheetSage2 Audio to ABC`（原曲扒谱翻唱）或 `YuE2 Generate ABC`（AI 作曲）的输出，也可手动粘贴双声部或单声部 ABC 乐谱。 |
+| **`abc`** | `STRING` | `""` | **目标歌曲的 ABC 乐谱（与 `source_audio` 二选一）**。可直接连接官方 `SheetSage2 Audio to ABC` / `YuE2 Generate ABC` 输出，也可手动粘贴；**若留空且连接了 `source_audio`**，节点会自动调用 SheetSage2 对 `source_audio` 扒谱生成 ABC。 |
 | **`style`** | `STRING` | `Mandarin female vocal, emotional C-pop ballad, ...` | **目标编曲、曲风与人声风格标签**（英文逗号分隔效果最佳）。决定最终伴奏乐器、情绪与制作质感；在 **0 段参考音色模式** 下同时决定歌手音色；在 **有参考音色模式** 下节点会自动将 `female vocals`/`male vocals` 等人声标签前置，避免摇滚曲风词干扰目标性别。 |
 | **`lyrics`** | `STRING` | `""` | **最终要唱出来的目标歌曲歌词**。支持三种格式：① `[Verse]`/`[Chorus]` 分段标签；② LRC `[mm:ss.xx]` 时间轴歌词；③ 普通逐行纯文本。**若连接了 `source_audio` 且此处留空**，插件会自动对原曲执行 Whisper 词级听写（含漏唱段二次重听）并联动 `lyrics_lookup` 获取标准时间轴 LRC！ |
 
